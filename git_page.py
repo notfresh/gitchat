@@ -21,7 +21,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>GitChat — 代码考古</title>
 <style>
 :root{
@@ -44,13 +44,18 @@ button{cursor:pointer;background:none;border:none}
 
 /* ---- 布局 ---- */
 .app{display:grid;grid-template-columns:240px 1fr 300px;height:100vh}
-@media(max-width:1180px){.app{grid-template-columns:210px 1fr}.side-right{display:none}}
-@media(max-width:820px){.app{grid-template-columns:1fr}.side-left{display:none}}
+/* 1180 以下：两列（左栏 + 主区）。右栏改成抽屉（见下面 .side-right 的规则），
+   不能 display:none —— 否则手机用户完全看不到仓库速览。 */
+@media(max-width:1180px){.app{grid-template-columns:210px 1fr}}
 
 /* ---- 顶栏 ---- */
 .topbar{
   grid-column:1/-1; height:48px; display:flex; align-items:center; gap:12px;
   padding:0 14px; background:var(--surface); border-bottom:1px solid var(--line);
+}
+.menu-btn{
+  display:none; background:transparent; border:1px solid var(--line); color:var(--fg-dim);
+  border-radius:6px; padding:5px 9px; cursor:pointer; font-size:14px; flex-shrink:0;
 }
 .brand{font-weight:650; letter-spacing:.3px; display:flex; align-items:center; gap:7px}
 .brand .dot{width:8px;height:8px;border-radius:50%;background:var(--green)}
@@ -64,12 +69,16 @@ button{cursor:pointer;background:none;border:none}
 .spacer{flex:1}
 .btn{
   padding:5px 11px; border-radius:6px; border:1px solid var(--line);
-  background:var(--surface-2); color:var(--fg-dim); font-size:12.5px;
+  background:var(--surface-2); color:var(--fg-dim); font-size:12.5px; flex-shrink:0;
 }
 .btn:hover{background:var(--surface-3);color:var(--fg)}
 .btn.primary{background:var(--accent-dim);border-color:var(--accent-line);color:#fff}
 .btn.primary:hover{background:var(--accent-line)}
 .sess-title{font-size:13px;color:var(--fg-dim);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---- 遮罩（手机抽屉） ---- */
+.scrim{position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:34; display:none}
+.scrim.open{display:block}
 
 /* ---- 左栏 ---- */
 .side-left{background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden}
@@ -107,6 +116,13 @@ button{cursor:pointer;background:none;border:none}
 .ev.file{border-left-color:var(--orange)}
 .ev.code{border-left-color:var(--green)}
 .ev .detail{color:var(--fg-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
+/* 折叠：默认 6 张，其余收在「展开」后面 */
+.ev-more{
+  font-size:12px;color:var(--accent);cursor:pointer;padding:5px 9px;
+  border:1px dashed var(--line);border-radius:5px;text-align:center;user-select:none;
+}
+.ev-more:active{background:var(--surface-2)}
+.ev-rest{display:flex;flex-direction:column;gap:5px}
 .composer{padding:12px 24px 16px;border-top:1px solid var(--line);background:var(--surface)}
 .input-wrap{max-width:860px;margin:0 auto}
 .input-row{display:flex;gap:8px;align-items:flex-end}
@@ -120,8 +136,27 @@ textarea#q:focus{border-color:var(--accent-line)}
 .send:disabled{opacity:.5;cursor:not-allowed}
 .hint{max-width:860px;margin:6px auto 0;font-size:11px;color:var(--fg-faint);display:flex;justify-content:space-between}
 
+/* 抽屉里/窄屏才出现的元素（桌面端隐藏） */
+.drawer-only{display:none}
+
 /* ---- 右栏 ---- */
 .side-right{background:var(--surface);border-left:1px solid var(--line);overflow-y:auto;padding:14px}
+/* 1180 以下右栏是隐藏的 —— 但手机用户仍需要看仓库速览（提交数/热点/贡献者）。
+   所以在 1180~821 之间把右栏变成一个可点开的浮层（顶栏「仓库」按钮），
+   820 以下用同一个抽屉机制。 */
+.info-btn{display:none}
+@media(max-width:1180px){
+  .info-btn{display:block}
+  .side-right{
+    position:fixed; top:0; bottom:0; right:0; width:300px; max-width:86vw; z-index:35;
+    transform:translateX(100%); transition:transform .22s;
+    border-left:1px solid var(--line); box-shadow:none;
+  }
+  .side-right.open{transform:translateX(0); box-shadow:-8px 0 30px rgba(0,0,0,.5)}
+}
+@media(max-width:820px){
+  .side-right{width:min(300px,86vw)}
+}
 .card{margin-bottom:16px}
 .card h4{
   margin:0 0 8px;font-size:11px;text-transform:uppercase;letter-spacing:.8px;
@@ -144,21 +179,92 @@ textarea#q:focus{border-color:var(--accent-line)}
 code{font-family:var(--mono);background:var(--surface-3);padding:1px 4px;border-radius:3px;font-size:.92em}
 pre{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:10px;
   overflow-x:auto;font-family:var(--mono);font-size:12px;margin:8px 0}
+
+/* ============================================================
+   移动端适配（学 rag-on-book 的做法）
+   ============================================================ */
+
+/* 820 以下：单列。左栏变抽屉（fixed + translateX），顶栏出菜单按钮。
+   注意：媒体查询里改 grid-template-columns 必须把基础规则的选择器
+   一起写全，否则列数切不掉 —— rag-on-book 踩过这个坑。 */
+@media(max-width:820px){
+  .app{grid-template-columns:1fr; grid-template-rows:auto 1fr}
+  /* 顶栏占第 1 行，主区第 2 行。
+     必须显式指定 row —— .side-left 变 position:fixed 后脱离 grid 流，
+     grid 会自己少算一行，主区被挤到第 2 行（上面留一大块空白）。
+     rag-on-book 踩过同款坑（它的 .sidebar 用 grid-column:1 兜住）。 */
+  .topbar{grid-row:1; grid-column:1}
+  .main{grid-row:2; grid-column:1}
+  .side-left{
+    position:fixed; top:0; bottom:0; left:0; width:270px; z-index:35;
+    transform:translateX(-100%); transition:transform .22s;
+    box-shadow:none;
+  }
+  .side-left.open{transform:translateX(0); box-shadow:8px 0 30px rgba(0,0,0,.5)}
+  /* 抽屉 z-index 必须高于 .scrim(34) —— 否则遮罩盖在抽屉上，
+     手指滑动全被遮罩吃掉、一碰就关（rag-on-book 踩过）。 */
+  .menu-btn{display:block}
+  .chat{padding:14px 12px 8px; gap:12px}
+  .composer{padding:10px 12px 12px}
+  .topbar{padding:0 10px; gap:8px; height:46px}
+  /* 手机一行放不下：品牌和仓库说明都隐藏，仓库选择器吃满剩余宽度。
+     会话名也不占顶栏 —— 抽屉里有完整会话列表。 */
+  .repo-meta{display:none}
+  .brand{display:none}
+  .sess-title{display:none}
+  .repo-select{flex:1 1 auto; min-width:0; max-width:none; padding:5px 7px; font-size:13px}
+  .drawer-only{display:block}
+  .btn{padding:5px 9px; font-size:12px}
+  /* 消息气泡留出呼吸位 */
+  .msg .bubble{padding:10px 12px}
+  .ev{flex-wrap:wrap; gap:4px 8px}
+  .ev .ti{flex:1 1 100%; white-space:normal; word-break:break-all}
+  .ev .detail{flex:1 1 100%; white-space:normal; word-break:break-all}
+  .hint span:last-child{display:none}
+}
+
+/* 520 以下：更窄的机型 */
+@media(max-width:520px){
+  .chat{padding:12px 10px 6px}
+  .send{padding:10px 14px}
+  textarea#q{font-size:16px}   /* iOS 聚焦时自动放大 —— <16px 会触发缩放 */
+}
+
+/* iOS：输入框聚焦时不要自动放大（font-size<16px 会触发页面缩放） */
+@media(hover:none){
+  textarea#q{font-size:16px}
+  .repo-select{font-size:16px}
+  .btn{font-size:14px}
+}
+
+/* 触摸设备：去掉点击高亮闪蓝 */
+@media(hover:none){
+  .btn,.send,.sess-item,.menu-btn,.repo-select{-webkit-tap-highlight-color:transparent}
+}
+
+/* 安全区（刘海屏 / 底部横条） */
+.composer{padding-bottom:max(12px, env(safe-area-inset-bottom))}
+.topbar{padding-top:env(safe-area-inset-top)}
+.hint{padding-bottom:env(safe-area-inset-bottom)}
 </style>
 </head>
 <body>
 <div class="app">
   <div class="topbar">
+    <button class="menu-btn" onclick="toggleSidebar()" aria-label="会话列表">☰</button>
     <div class="brand"><span class="dot"></span>GitChat<span class="sub">代码考古</span></div>
     <select class="repo-select" id="repoSel" onchange="onRepoChange(this.value)"></select>
     <span class="repo-meta" id="repoMeta"></span>
     <span class="spacer"></span>
     <span class="sess-title" id="sessTitle">新对话</span>
+    <button class="btn info-btn" onclick="toggleInfo()">仓库</button>
     <button class="btn" onclick="newSession()">新对话</button>
   </div>
 
-  <div class="side-left">
-    <div class="side-head"><h3>会话</h3><span class="spacer"></span></div>
+  <div class="side-left" id="sideLeft">
+    <div class="side-head"><h3>会话</h3><span class="spacer"></span>
+      <button class="btn drawer-only" onclick="toggleSidebar()" style="padding:3px 8px;font-size:12px">关闭</button>
+    </div>
     <div class="side-list" id="sessList"><div class="empty-hint">加载中…</div></div>
   </div>
 
@@ -175,8 +281,15 @@ pre{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;p
     </div>
   </div>
 
-  <div class="side-right" id="sideRight"><div class="empty-hint">选择一个仓库</div></div>
+  <div class="side-right" id="sideRight">
+    <div class="side-head drawer-only">
+      <h3>仓库速览</h3><span class="spacer"></span>
+      <button class="btn" onclick="toggleInfo()">关闭</button>
+    </div>
+    <div id="sideRightBody"><div class="empty-hint">选择一个仓库</div></div>
+  </div>
 </div>
+<div class="scrim" id="scrim" onclick="toggleSidebar()"></div>
 
 <script>
 const BASE = location.pathname.endsWith('/') ? location.pathname : location.pathname.replace(/[^/]*$/, '');
@@ -184,6 +297,24 @@ const TOKEN = localStorage.getItem('gitchat_token') || new URLSearchParams(locat
 if (TOKEN) localStorage.setItem('gitchat_token', TOKEN);
 
 let REPOS = [], REPO = null, SID = null, SESSIONS = [];
+
+// 手机抽屉：左栏滑出/滑入 + 遮罩。
+// 桌面端 (>820px) 左栏是常驻列，抽屉逻辑不生效 —— CSS 已处理位置，
+// 这里只管 class 的开关。
+function toggleSidebar() {
+  document.getElementById('sideLeft').classList.toggle('open');
+  document.getElementById('scrim').classList.toggle('open');
+}
+function closeSidebar() {
+  document.getElementById('sideLeft').classList.remove('open');
+  document.getElementById('scrim').classList.remove('open');
+}
+
+// 右栏（仓库速览）在窄屏是抽屉。桌面端它是常驻列，这个开关不生效。
+function toggleInfo() {
+  document.getElementById('sideRight').classList.toggle('open');
+  document.getElementById('scrim').classList.toggle('open');
+}
 
 async function api(path, opts = {}) {
   opts.headers = Object.assign({'X-GitChat-Token': TOKEN}, opts.headers || {});
@@ -244,7 +375,7 @@ async function onRepoChange(id) {
 }
 
 async function loadRepoInfo(id) {
-  const box = document.getElementById('sideRight');
+  const box = document.getElementById('sideRightBody');
   box.innerHTML = '<div class="empty-hint"><span class="spinner"></span> 读取仓库…</div>';
   try {
     const r = await fetch(BASE + 'api/repo-info?repo=' + encodeURIComponent(id), {
@@ -325,23 +456,42 @@ async function switchSession(id) {
     box.innerHTML = (d.messages || []).map(m => renderMsg(m)).join('');
     box.scrollTop = box.scrollHeight;
     await loadSessions();
+    closeSidebar();   // 手机上选完会话要把抽屉收起来，否则挡住对话
   } catch (e) { alert(e.message); }
 }
 
 function renderMsg(m) {
   const isUser = m.role === 'user';
-  let ev = '';
-  if (m.hits && m.hits.length) {
-    ev = '<div class="evidence">' + m.hits.map(h =>
-      `<div class="ev ${esc(h.kind || '')}"><span class="k">${esc(h.kind || '')}</span>` +
-      `<span class="ti">${esc(h.title || '')}</span>` +
-      (h.meta ? `<span class="me">${esc(h.meta)}</span>` : '') +
-      (h.detail ? `<span class="detail">${esc(h.detail)}</span>` : '') +
-      '</div>').join('') + '</div>';
-  }
   return `<div class="msg ${isUser ? 'user' : ''}">
     <div class="who">${isUser ? '我' : 'GitChat'}</div>
-    <div class="bubble">${md(m.content || '')}</div>${ev}</div>`;
+    <div class="bubble">${md(m.content || '')}</div>${evidenceHtml(m.hits || [])}</div>`;
+}
+
+// 证据卡片：默认只显示前 6 张，其余折叠成「展开 N 条」。
+// 手机上一次甩 30 多张卡片会把真正的回答顶到屏幕外（实测 34 张）。
+const EV_VISIBLE = 6;
+
+function evidenceHtml(hits) {
+  if (!hits.length) return '';
+  const shown = hits.slice(0, EV_VISIBLE);
+  let h = '<div class="evidence">' + shown.map(x =>
+    `<div class="ev ${esc(x.kind || '')}"><span class="k">${esc(x.kind || '')}</span>` +
+    `<span class="ti">${esc(x.title || '')}</span>` +
+    (x.meta ? `<span class="me">${esc(x.meta)}</span>` : '') +
+    (x.detail ? `<span class="detail">${esc(x.detail)}</span>` : '') +
+    '</div>').join('');
+  if (hits.length > EV_VISIBLE) {
+    const rest = hits.slice(EV_VISIBLE).map(x =>
+      `<div class="ev ${esc(x.kind || '')}"><span class="k">${esc(x.kind || '')}</span>` +
+      `<span class="ti">${esc(x.title || '')}</span>` +
+      (x.meta ? `<span class="me">${esc(x.meta)}</span>` : '') +
+      (x.detail ? `<span class="detail">${esc(x.detail)}</span>` : '') +
+      '</div>').join('');
+    h += `<div class="ev-more" onclick="this.nextElementSibling.style.display='flex';this.remove()">` +
+         `展开其余 ${hits.length - EV_VISIBLE} 条证据 ↓</div>`;
+    h += `<div class="ev-rest" style="display:none">${rest}</div>`;
+  }
+  return h + '</div>';
 }
 
 function onKey(e) {
@@ -362,15 +512,7 @@ async function send() {
   try {
     const d = await api('api/ask', {method: 'POST', body: {query: text, session_id: SID, repo: REPO}});
     SID = d.session_id;
-    let ev = '';
-    if (d.evidence && d.evidence.length) {
-      ev = '<div class="evidence">' + d.evidence.map(h =>
-        `<div class="ev ${esc(h.kind || '')}"><span class="k">${esc(h.kind || '')}</span>` +
-        `<span class="ti">${esc(h.title || '')}</span>` +
-        (h.meta ? `<span class="me">${esc(h.meta)}</span>` : '') +
-        (h.detail ? `<span class="detail">${esc(h.detail)}</span>` : '') +
-        '</div>').join('') + '</div>';
-    }
+    const ev = evidenceHtml(d.evidence || []);
     const stats = d.agent_stats || {};
     const pend = document.getElementById('pending');
     if (pend) pend.outerHTML =
