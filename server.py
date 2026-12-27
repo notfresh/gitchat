@@ -247,6 +247,51 @@ def _system_prompt(repo_id: str) -> str:
 7. 回答用中文，结构清晰。长度与问题匹配，不要为了显得全而堆砌。"""
 
 
+def _finalize_without_tools(llm, messages: list[dict], system_prompt: str) -> str:
+    """强制总结轮：内核撞了 max_turns 时，拿已有上下文再问一次模型 —— 但**不给工具**。
+
+    为什么需要（2026-12-27 实测）：git 分析是多跳的（log → detail → read → grep），
+    模型很容易一路查下去不出结论 —— 实测 14 轮 28 次工具调用后撞上限，
+    内核只返回「(达到上限：max_turns_reached，未获得最终回复)」，用户什么都拿不到。
+    这里补一次"只总结、不再查"的调用，模型把已经查到的证据组织成答案。
+
+    **不动内核**（minimal-agent-v2 worktree 一行不碰）—— 宿主侧兜底。
+    """
+    try:
+        from llm_client import normalize_assistant_message
+    except Exception:
+        normalize_assistant_message = None
+
+    convo = [{"role": "system", "content": system_prompt}]
+    for m in messages:
+        role = m.get("role")
+        if role not in ("user", "assistant", "tool"):
+            continue
+        content = m.get("content") or ""
+        if not isinstance(content, str) or not content.strip():
+            continue
+        # 内核的 assistant-with-tool_calls 消息 content 可能是空的 —— 跳过
+        if role == "assistant" and not content.strip():
+            continue
+        convo.append({"role": role, "content": content})
+    convo.append({
+        "role": "user",
+        "content": "不要再调用任何工具了。基于上面已经查到的 git 证据，直接写出答案。"
+                    "如果证据不足，就明确说「现有证据只能确认到 X，Y 需要再查」，"
+                    "但不要空手而归 —— 把你已经确认的部分完整写出来。",
+    })
+
+    try:
+        resp = llm.complete(convo)          # 不传 tools → 模型没有工具可调
+        msg = resp.choices[0].message
+        text = (getattr(msg, "content", None) or "").strip()
+        if not text and normalize_assistant_message:
+            text = (normalize_assistant_message(msg).get("content") or "").strip()
+        return text
+    except Exception as e:
+        return f"（内核撞了轮数上限，且总结轮失败：{e}）"
+
+
 @app.route("/api/ask", methods=["POST"])
 def api_ask():
     data = session_mod._parse_json_body()
@@ -292,6 +337,14 @@ def api_ask():
     llm_ms = int((time.time() - t0) * 1000)
 
     answer = (result.get("final_response") or "").strip() or "（内核未返回正文）"
+
+    # 撞了轮数上限 → 补一次"只总结、不再查"的调用（不动内核，宿主侧兜底）。
+    if result.get("exit_reason") in ("max_turns_reached", "budget_exhausted"):
+        sys_prompt = _system_prompt(repo_id)
+        forced = _finalize_without_tools(_llm(), result.get("messages") or [], sys_prompt)
+        if forced and not forced.startswith("（内核撞了"):
+            answer = forced
+
     evidence = _extract_evidence(result.get("messages") or [])
 
     session_mod.add_message(sid, "user", query)
