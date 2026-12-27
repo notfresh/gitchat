@@ -53,17 +53,24 @@ from llm_client import LLMClient          # noqa: E402
 from conversation_loop import ConversationLoop  # noqa: E402
 from tool_runner import ToolRunner        # noqa: E402
 from loop_controller import LoopController  # noqa: E402
+from stop_signal import STOP_REASON        # noqa: E402
+from task_registry import TaskRegistry    # noqa: E402  # 在跑任务登记表（停止/进度）
 
 # ---------- 配置 ----------
 
 MODEL = os.environ.get("GITCHAT_MODEL", "deepseek-chat")
 BASE_URL = os.environ.get("GITCHAT_BASE_URL", "https://api.deepseek.com/v1")
 MAX_TURNS = int(os.environ.get("GITCHAT_MAX_TURNS", "14"))
+# 超过几秒开始向用户汇报进度（内核 ProgressReporter 的阈值）
+PROGRESS_THRESHOLD_S = float(os.environ.get("GITCHAT_PROGRESS_THRESHOLD_S", "5"))
 HISTORY_CAP = 40
 PORT = int(os.environ.get("GITCHAT_PORT", "84"))
 TOKEN = os.environ.get("GITCHAT_TOKEN", "__TOKEN__")
 
 app = Flask(__name__)
+
+# 在跑任务登记表（内核提供的单例逻辑，这里建一个进程内实例）
+TASKS = TaskRegistry()
 
 
 def _load_env_keys() -> None:
@@ -334,12 +341,28 @@ def api_ask():
     ][-HISTORY_CAP:]
 
     t0 = time.time()
+
+    # ── 登记这次运行（停止 + 进度的前提）────────────────────────────
+    # task_id 由前端生成并带过来 —— /api/ask 是阻塞的，响应回来之前
+    # 前端拿不到任何 id，就没法拉进度、也没法喊停。前端在发请求那一刻
+    # 就知道 task_id，进度和停止都能在任务跑的过程中用上。
+    task = TASKS.create(session_id=sid, meta={"repo": repo_id},
+                        task_id=data.get("task_id") or None)
+
+    def on_progress(event: dict) -> None:
+        """内核的进度回调（后台 ticker 线程调用）。只存快照，不做别的。"""
+        task.set_progress(event)
+
     try:
         loop = ConversationLoop(
             llm=_llm(),
-            tools=ToolRunner(verbose=False),
-            controller=LoopController(max_turns=MAX_TURNS, verbose=False),
+            tools=ToolRunner(verbose=False, stop_signal=task.stop_signal),
+            controller=LoopController(max_turns=MAX_TURNS, verbose=False,
+                                      stop_signal=task.stop_signal),
             max_context_tokens=100000,
+            on_progress=on_progress,
+            progress_threshold_s=PROGRESS_THRESHOLD_S,
+            stop_signal=task.stop_signal,
         )
         result = loop.run(
             query,
@@ -348,6 +371,8 @@ def api_ask():
         )
     except Exception as e:
         return jsonify({"error": f"内核执行失败: {e}"}), 500
+    finally:
+        TASKS.finish(task.task_id)
     llm_ms = int((time.time() - t0) * 1000)
 
     answer = (result.get("final_response") or "").strip() or "（内核未返回正文）"
@@ -376,6 +401,58 @@ def api_ask():
             "tool_calls": result.get("tool_calls", 0),
             "exit_reason": result.get("exit_reason", ""),
         },
+    })
+
+
+@app.route("/api/progress", methods=["GET"])
+def api_progress():
+    """拉取在跑任务的进度。
+
+    前端轮询这个接口（每 1.5 秒一次）。返回**所有**在跑的 run ——
+    前端自己按 task_id 挑。
+
+    任务结束后 run 会从登记表里摘掉 → 前端拿到 active=[] 就知道该收进度条了。
+    """
+    return jsonify({
+        "tasks": TASKS.snapshot(),
+        "threshold_s": PROGRESS_THRESHOLD_S,
+    })
+
+
+@app.route("/api/stop", methods=["POST"])
+def api_stop():
+    """喊停一次运行。
+
+    协作式停止：内核会在下一个检查点停下（下一轮 / 下一个工具 / 退避等待）。
+    已经发出去的网络请求收不回来 —— 但不会再发起新的。
+
+    Args:
+        task_id: 要停哪次运行（前端生成，ask 时带过来的）
+        session_id: 可选 —— 不给 task_id 时，停该会话最近一次运行
+    """
+    data = session_mod._parse_json_body()
+    task_id = data.get("task_id") or request.args.get("task_id")
+    session_id = data.get("session_id") or request.args.get("session_id")
+
+    entry = None
+    if task_id:
+        entry = TASKS.get(task_id)
+    elif session_id:
+        entry = TASKS.latest_for_session(session_id)
+
+    if entry is None:
+        return jsonify({
+            "ok": False,
+            "error": "找不到这次运行（可能已经结束了）",
+            "active": TASKS.active_count(),
+        }), 404
+
+    entry.stop(STOP_REASON)
+    return jsonify({
+        "ok": True,
+        "task_id": entry.task_id,
+        "stopped": True,
+        "elapsed_s": entry.elapsed_s(),
     })
 
 

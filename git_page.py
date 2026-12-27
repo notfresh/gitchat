@@ -103,6 +103,23 @@ button{cursor:pointer;background:none;border:none}
 }
 .msg.user .bubble{background:var(--accent-dim);border-color:var(--accent-line);color:#fff}
 .msg .who{font-size:11px;color:var(--fg-faint);margin-bottom:5px;text-transform:uppercase;letter-spacing:.6px}
+/* ---- 进度卡 + 停止（2026-12-27）---- */
+.prog-card{
+  border:1px solid var(--line);border-radius:8px;padding:10px 12px;
+  background:var(--surface-2);display:flex;flex-direction:column;gap:6px;
+}
+.prog-head{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg)}
+.prog-head .spinner{margin:0}
+.prog-time{font-size:12px;color:var(--fg-dim);font-variant-numeric:tabular-nums}
+.prog-stats{font-size:12px;color:var(--fg-dim)}
+.stop-btn{
+  align-self:flex-start;padding:4px 14px;font-size:12px;
+  border:1px solid var(--line);border-radius:5px;background:var(--surface);
+  color:var(--fg-dim);cursor:pointer;
+}
+.stop-btn:hover:not(:disabled){border-color:#e5534b;color:#e5534b}
+.stop-btn:disabled{opacity:.5;cursor:default}
+
 .evidence{display:flex;flex-direction:column;gap:5px;margin-top:9px}
 .ev{
   font-size:12px; background:var(--surface); border:1px solid var(--line-soft);
@@ -498,6 +515,75 @@ function onKey(e) {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
 }
 
+// ── 进度 + 停止（2026-12-27）────────────────────────────────────────
+// task_id 前端生成 —— /api/ask 是阻塞的，响应回来之前拿不到任何 id，
+// 就没法拉进度、也没法喊停。自己在发请求那一刻就知道最省事。
+let CURRENT_TASK = null;
+let PROGRESS_TIMER = null;
+
+function newTaskId() {
+  return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+function showProgress(taskId) {
+  const box = document.getElementById('msgs');
+  box.insertAdjacentHTML('beforeend',
+    `<div class="msg" id="progressBox">
+       <div class="who">GitChat</div>
+       <div class="prog-card">
+         <div class="prog-head">
+           <span class="spinner"></span>
+           <span id="progAction">正在分析仓库…</span>
+           <span class="spacer"></span>
+           <span class="prog-time" id="progTime">0s</span>
+         </div>
+         <div class="prog-stats" id="progStats">第 0 轮 · 0 次工具调用</div>
+         <button class="btn stop-btn" onclick="stopRun()">停止</button>
+       </div>
+     </div>`);
+  box.scrollTop = box.scrollHeight;
+  PROGRESS_TIMER = setInterval(() => pollProgress(taskId), 1500);
+}
+
+async function pollProgress(taskId) {
+  try {
+    const d = await api('api/progress');
+    const task = (d.tasks || []).find(t => t.task_id === taskId);
+    if (!task) return;   // 任务已结束（后端把它摘掉了）—— 不用管，等 ask 返回
+    const p = task.progress || {};
+    const act = document.getElementById('progAction');
+    const st = document.getElementById('progStats');
+    const tm = document.getElementById('progTime');
+    if (act && p.current_action) act.textContent = p.current_action;
+    if (st) st.textContent = `第 ${p.turn || 0} 轮 · ${p.tool_calls || 0} 次工具调用`;
+    if (tm) tm.textContent = Math.round(task.elapsed_s || 0) + 's';
+  } catch (e) {
+    // 轮询失败不打扰用户，但**要留痕** —— 之前这里静默吞掉了一个
+    // ReferenceError（run.progress 改名没改全），进度卡看着像"不更新"。
+    console.warn('[gitchat] 进度轮询失败:', e && e.message ? e.message : e);
+  }
+}
+
+function clearProgress() {
+  if (PROGRESS_TIMER) { clearInterval(PROGRESS_TIMER); PROGRESS_TIMER = null; }
+  const box = document.getElementById('progressBox');
+  if (box) box.outerHTML = '';
+  CURRENT_TASK = null;
+}
+
+async function stopRun() {
+  if (!CURRENT_TASK) return;
+  const btn = document.querySelector('.stop-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '停止中…'; }
+  try {
+    await api('api/stop', {method: 'POST', body: {task_id: CURRENT_TASK}});
+    const act = document.getElementById('progAction');
+    if (act) act.textContent = '正在停止…';
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '停止'; }
+  }
+}
+
 async function send() {
   const q = document.getElementById('q');
   const text = q.value.trim();
@@ -507,22 +593,28 @@ async function send() {
   q.value = '';
   const box = document.getElementById('msgs');
   box.insertAdjacentHTML('beforeend', `<div class="msg user"><div class="who">我</div><div class="bubble">${md(text)}</div></div>`);
-  box.insertAdjacentHTML('beforeend', '<div class="msg" id="pending"><div class="who">GitChat</div><div class="bubble"><span class="spinner"></span> 查仓库…</div></div>');
+  CURRENT_TASK = newTaskId();
+  showProgress(CURRENT_TASK);
   box.scrollTop = box.scrollHeight;
   try {
-    const d = await api('api/ask', {method: 'POST', body: {query: text, session_id: SID, repo: REPO}});
+    const d = await api('api/ask', {method: 'POST', body: {
+      query: text, session_id: SID, repo: REPO, task_id: CURRENT_TASK
+    }});
     SID = d.session_id;
     const ev = evidenceHtml(d.evidence || []);
     const stats = d.agent_stats || {};
-    const pend = document.getElementById('pending');
-    if (pend) pend.outerHTML =
-      `<div class="msg"><div class="who">GitChat</div><div class="bubble">${md(d.answer || '')}</div>${ev}` +
-      `<div class="hint" style="max-width:860px;margin:6px 0 0"><span>${stats.tool_calls || 0} 次工具调用 · ${d.llm_ms || 0}ms</span></div></div>`;
+    clearProgress();
+    const stopped = stats.exit_reason === 'stopped_by_user';
+    const ans = stopped ? '（已被你停止）' : (d.answer || '');
+    box.insertAdjacentHTML('beforeend',
+      `<div class="msg"><div class="who">GitChat</div><div class="bubble">${md(ans)}</div>${ev}` +
+      `<div class="hint" style="max-width:860px;margin:6px 0 0"><span>${stats.tool_calls || 0} 次工具调用 · ${d.llm_ms || 0}ms</span></div></div>`);
     document.getElementById('sessTitle').textContent = text.slice(0, 24);
     await loadSessions();
   } catch (e) {
-    const pend = document.getElementById('pending');
-    if (pend) pend.outerHTML = `<div class="msg"><div class="who">GitChat</div><div class="err">${esc(e.message)}</div></div>`;
+    clearProgress();
+    box.insertAdjacentHTML('beforeend',
+      `<div class="msg"><div class="who">GitChat</div><div class="err">${esc(e.message)}</div></div>`);
   } finally {
     btn.disabled = false;
     box.scrollTop = box.scrollHeight;
