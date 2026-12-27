@@ -262,24 +262,38 @@ def _finalize_without_tools(llm, messages: list[dict], system_prompt: str) -> st
     except Exception:
         normalize_assistant_message = None
 
+    # 总结轮**不重建 tool 消息** —— DeepSeek 的 API 校验 tool 消息必须配对
+    # 前一条 assistant.tool_calls[id]（缺 tool_call_id 直接 422，配对错也 422）。
+    # 重建这套协议太脆 —— 改成把工具观测压成**纯文本**塞进一条 user 消息。
     convo = [{"role": "system", "content": system_prompt}]
+
+    obs: list[str] = []
     for m in messages:
         role = m.get("role")
-        if role not in ("user", "assistant", "tool"):
-            continue
         content = m.get("content") or ""
         if not isinstance(content, str) or not content.strip():
             continue
-        # 内核的 assistant-with-tool_calls 消息 content 可能是空的 —— 跳过
-        if role == "assistant" and not content.strip():
-            continue
-        convo.append({"role": role, "content": content})
-    convo.append({
-        "role": "user",
-        "content": "不要再调用任何工具了。基于上面已经查到的 git 证据，直接写出答案。"
-                    "如果证据不足，就明确说「现有证据只能确认到 X，Y 需要再查」，"
-                    "但不要空手而归 —— 把你已经确认的部分完整写出来。",
-    })
+        if role == "tool":
+            obs.append(content[:2000])
+        elif role in ("user", "assistant"):
+            convo.append({"role": role, "content": content})
+
+    if obs:
+        convo.append({
+            "role": "user",
+            "content": "以下是你刚才通过工具查到的 git 证据（原始观测）：\n\n"
+                        + "\n\n".join(f"[{i+1}] {o}" for i, o in enumerate(obs))
+                        + "\n\n不要再调用任何工具了。基于上面已经查到的 git 证据，直接写出答案。"
+                          "如果证据不足，就明确说「现有证据只能确认到 X，Y 需要再查」，"
+                          "但不要空手而归 —— 把你已经确认的部分完整写出来。",
+        })
+    else:
+        convo.append({
+            "role": "user",
+            "content": "不要再调用任何工具了。请直接写出答案。"
+                        "如果确实没有查到证据，就明确说明「没有查到相关证据」，"
+                        "并指出应该先查什么。",
+        })
 
     try:
         resp = llm.complete(convo)          # 不传 tools → 模型没有工具可调
