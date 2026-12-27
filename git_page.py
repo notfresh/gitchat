@@ -24,12 +24,20 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>GitChat — 代码考古</title>
 <style>
+/* ============================================================
+   设计令牌 —— 直接复用 rag-on-book（web.py :root）的取值，
+   两个应用看起来像同一个产品。改这里 = 同时改两个应用。
+   ============================================================ */
 :root{
-  --bg:#0f1115; --surface:#161920; --surface-2:#1d212a; --surface-3:#252a35;
-  --fg:#e6e8ee; --fg-dim:#9aa3b2; --fg-faint:#6b7480;
-  --line:#2a2f3a; --line-soft:#222732;
-  --accent:#5b9cf8; --accent-dim:#2f5c96; --accent-line:#3d6ea8;
-  --green:#4ec98a; --orange:#f0a552; --red:#ef6b6b; --purple:#a78bfa;
+  --bg:#0b0d10; --surface:#12151a; --surface-2:#171b22; --surface-3:#1c212a;
+  --line:#242a33; --line-soft:#1e242c;
+  --fg:#e6e9ee; --fg-dim:#9aa4b2; --fg-faint:#6b7686;
+  --accent:#d9a441; --accent-soft:rgba(217,164,65,.12); --accent-line:rgba(217,164,65,.3);
+  --accent-fg:#1a1206;
+  --user:#1c2430; --user-line:#2b3644;
+  --ok:#5fb98b; --danger:#e08585;
+  --orange:#d9a441; --purple:#a78bfa;
+  --radius:10px; --radius-sm:7px;
   --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
 }
 *{box-sizing:border-box}
@@ -55,25 +63,31 @@ button{cursor:pointer;background:none;border:none}
 }
 .menu-btn{
   display:none; background:transparent; border:1px solid var(--line); color:var(--fg-dim);
-  border-radius:6px; padding:5px 9px; cursor:pointer; font-size:14px; flex-shrink:0;
+  border-radius:var(--radius-sm); padding:5px 9px; cursor:pointer; font-size:13px; flex-shrink:0;
+  transition:border-color .15s, color .15s;
 }
+.menu-btn:hover{border-color:var(--accent-line);color:var(--accent)}
 .brand{font-weight:650; letter-spacing:.3px; display:flex; align-items:center; gap:7px}
-.brand .dot{width:8px;height:8px;border-radius:50%;background:var(--green)}
+.brand .dot{width:8px;height:8px;border-radius:50%;background:var(--accent)}
 .brand .sub{font-size:11px;color:var(--fg-faint);font-weight:400}
 .repo-select{
-  background:var(--surface-2); border:1px solid var(--line); border-radius:6px;
-  padding:5px 9px; min-width:200px; max-width:340px;
+  background:var(--surface-2); border:1px solid var(--line); border-radius:var(--radius-sm);
+  padding:5px 9px; min-width:200px; max-width:340px; font-family:inherit; font-size:13px;
+  cursor:pointer; outline:none;
 }
 .repo-select:focus{outline:none;border-color:var(--accent-line)}
 .repo-meta{font-size:12px;color:var(--fg-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .spacer{flex:1}
+/* 次要按钮 —— 跟 rag-on-book 的 .toc-toggle / .newbtn 同一套：
+   透明底 + 1px 边 + 灰字，hover 变金（accent）。 */
 .btn{
-  padding:5px 11px; border-radius:6px; border:1px solid var(--line);
-  background:var(--surface-2); color:var(--fg-dim); font-size:12.5px; flex-shrink:0;
+  padding:5px 11px; border-radius:var(--radius-sm); border:1px solid var(--line);
+  background:transparent; color:var(--fg-dim); font-size:12.5px; flex-shrink:0;
+  cursor:pointer; font-family:inherit;
+  transition:border-color .15s, background .15s, color .15s;
 }
-.btn:hover{background:var(--surface-3);color:var(--fg)}
-.btn.primary{background:var(--accent-dim);border-color:var(--accent-line);color:#fff}
-.btn.primary:hover{background:var(--accent-line)}
+.btn:hover{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent)}
+.btn:disabled{opacity:.45;cursor:default}
 .sess-title{font-size:13px;color:var(--fg-dim);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* ---- 遮罩（手机抽屉） ---- */
@@ -85,45 +99,48 @@ button{cursor:pointer;background:none;border:none}
 .side-head{padding:10px 12px;border-bottom:1px solid var(--line-soft);display:flex;align-items:center;gap:8px}
 .side-head h3{margin:0;font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--fg-faint);font-weight:600}
 .side-list{flex:1;overflow-y:auto;padding:6px}
-.sess-item{padding:8px 10px;border-radius:6px;cursor:pointer;margin-bottom:2px;border:1px solid transparent}
+.sess-item{padding:8px 10px;border-radius:var(--radius-sm);cursor:pointer;margin-bottom:2px;border:1px solid transparent}
 .sess-item:hover{background:var(--surface-2)}
-.sess-item.active{background:var(--surface-3);border-color:var(--line)}
+.sess-item.active{background:var(--accent-soft);border-color:var(--accent-line)}
 .sess-item .t{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sess-item .m{font-size:11px;color:var(--fg-faint);margin-top:2px;display:flex;gap:8px}
 .empty-hint{padding:18px 12px;color:var(--fg-faint);font-size:12px;text-align:center}
 
 /* ---- 中栏 ---- */
 .main{display:flex;flex-direction:column;overflow:hidden}
-.chat{flex:1;overflow-y:auto;padding:20px 24px;display:flex;flex-direction:column;gap:16px}
-.msg{max-width:860px;width:100%;margin:0 auto}
+/* 聊天区 —— 跟 rag-on-book 同一套节奏（padding 24 20 8，宽度上限 820） */
+.chat{flex:1;overflow-y:auto;padding:24px 20px 8px;display:flex;flex-direction:column;gap:16px}
+.msg{max-width:820px;width:100%;margin:0 auto}
 .msg.user{align-self:flex-end}
 .msg .bubble{
-  padding:11px 14px; border-radius:10px; white-space:pre-wrap; word-break:break-word;
-  background:var(--surface-2); border:1px solid var(--line);
+  padding:9px 13px; border-radius:var(--radius); white-space:pre-wrap; word-break:break-word;
+  background:var(--surface); border:1px solid var(--line-soft);
 }
-.msg.user .bubble{background:var(--accent-dim);border-color:var(--accent-line);color:#fff}
+.msg.user .bubble{background:var(--user);border-color:var(--user-line);color:var(--fg)}
 .msg .who{font-size:11px;color:var(--fg-faint);margin-bottom:5px;text-transform:uppercase;letter-spacing:.6px}
-/* ---- 进度卡 + 停止（2026-12-27）---- */
+/* 进度卡 —— 跟 rag-on-book 的 .hit 卡片同一套（surface 底 + line-soft 边） */
 .prog-card{
-  border:1px solid var(--line);border-radius:8px;padding:10px 12px;
-  background:var(--surface-2);display:flex;flex-direction:column;gap:6px;
+  border:1px solid var(--line-soft);border-radius:var(--radius);padding:10px 12px;
+  background:var(--surface);display:flex;flex-direction:column;gap:6px;
 }
 .prog-head{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg)}
 .prog-head .spinner{margin:0}
 .prog-time{font-size:12px;color:var(--fg-dim);font-variant-numeric:tabular-nums}
 .prog-stats{font-size:12px;color:var(--fg-dim)}
+/* 停止按钮 —— 危险操作，用 rag-on-book 的 .act.fail 那个红 */
 .stop-btn{
   align-self:flex-start;padding:4px 14px;font-size:12px;
-  border:1px solid var(--line);border-radius:5px;background:var(--surface);
-  color:var(--fg-dim);cursor:pointer;
+  border:1px solid var(--line);border-radius:var(--radius-sm);background:transparent;
+  color:var(--fg-dim);cursor:pointer;font-family:inherit;
+  transition:border-color .15s, color .15s;
 }
-.stop-btn:hover:not(:disabled){border-color:#e5534b;color:#e5534b}
+.stop-btn:hover:not(:disabled){border-color:var(--danger);color:var(--danger)}
 .stop-btn:disabled{opacity:.5;cursor:default}
 
 .evidence{display:flex;flex-direction:column;gap:5px;margin-top:9px}
 .ev{
   font-size:12px; background:var(--surface); border:1px solid var(--line-soft);
-  border-left:2px solid var(--accent); border-radius:5px; padding:6px 9px;
+  border-left:2px solid var(--accent); border-radius:var(--radius-sm); padding:6px 9px;
   font-family:var(--mono); display:flex; gap:9px; align-items:baseline;
 }
 .ev .k{font-size:10px;color:var(--fg-faint);text-transform:uppercase;letter-spacing:.5px;flex-shrink:0}
@@ -131,30 +148,46 @@ button{cursor:pointer;background:none;border:none}
 .ev .me{color:var(--fg-faint);font-size:11px;flex-shrink:0}
 .ev.commit{border-left-color:var(--purple)}
 .ev.file{border-left-color:var(--orange)}
-.ev.code{border-left-color:var(--green)}
+.ev.code{border-left-color:var(--ok)}
 .ev .detail{color:var(--fg-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
 /* 折叠：默认 6 张，其余收在「展开」后面 */
 .ev-more{
   font-size:12px;color:var(--accent);cursor:pointer;padding:5px 9px;
-  border:1px dashed var(--line);border-radius:5px;text-align:center;user-select:none;
+  border:1px dashed var(--line);border-radius:var(--radius-sm);text-align:center;user-select:none;
+  transition:background .15s;
 }
-.ev-more:active{background:var(--surface-2)}
+.ev-more:hover{background:var(--accent-soft)}
 .ev-rest{display:flex;flex-direction:column;gap:5px}
-.composer{padding:12px 24px 16px;border-top:1px solid var(--line);background:var(--surface)}
-.input-wrap{max-width:860px;margin:0 auto}
-.input-row{display:flex;gap:8px;align-items:flex-end}
+.composer{padding:14px 20px 16px;border-top:1px solid var(--line);background:var(--surface)}
+.input-wrap{max-width:820px;margin:0 auto;position:relative}
+.input-row{display:flex;gap:9px;align-items:flex-end}
 textarea#q{
-  flex:1; resize:none; background:var(--surface-2); border:1px solid var(--line);
-  border-radius:8px; padding:10px 12px; min-height:44px; max-height:180px; outline:none;
+  flex:1; resize:none; background:var(--bg); color:var(--fg); border:1px solid var(--line);
+  border-radius:var(--radius); padding:10px 13px; min-height:44px; max-height:180px; outline:none;
+  font-family:inherit; font-size:14px; line-height:1.55;
+  transition:border-color .15s;
 }
 textarea#q:focus{border-color:var(--accent-line)}
-.send{padding:10px 18px;border-radius:8px;background:var(--accent-dim);border:1px solid var(--accent-line);color:#fff}
-.send:hover{background:var(--accent-line)}
-.send:disabled{opacity:.5;cursor:not-allowed}
-.hint{max-width:860px;margin:6px auto 0;font-size:11px;color:var(--fg-faint);display:flex;justify-content:space-between}
+textarea#q::placeholder{color:var(--fg-faint)}
+/* 主按钮 —— 跟 rag-on-book 的 .send 一致：accent 实底 + 深色字 */
+.send{
+  padding:0 18px; height:44px; border-radius:var(--radius); border:0;
+  background:var(--accent); color:var(--accent-fg); cursor:pointer;
+  font-family:inherit; font-size:13.5px; font-weight:600; flex-shrink:0;
+  transition:opacity .15s;
+}
+.send:hover{opacity:.88}
+.send:disabled{opacity:.45;cursor:wait}
+.hint{max-width:820px;margin:7px auto 0;font-size:11px;color:var(--fg-faint);display:flex;justify-content:space-between;gap:10px}
 
 /* 抽屉里/窄屏才出现的元素（桌面端隐藏） */
 .drawer-only{display:none}
+
+/* ---- 滚动条 —— 跟 rag-on-book 一套（细、暗、带边框） ---- */
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#2a313b;border-radius:5px;border:2px solid var(--bg)}
+::-webkit-scrollbar-thumb:hover{background:#39424f}
 
 /* ---- 右栏 ---- */
 .side-right{background:var(--surface);border-left:1px solid var(--line);overflow-y:auto;padding:14px}
@@ -187,14 +220,14 @@ textarea#q:focus{border-color:var(--accent-line)}
 .hot{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:3px 0;font-family:var(--mono)}
 .hot .p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
 .hot .n{color:var(--fg-faint);flex-shrink:0}
-.warn{background:rgba(240,165,82,.12);border:1px solid rgba(240,165,82,.3);color:var(--orange);
-  font-size:11.5px;padding:7px 9px;border-radius:6px;margin-bottom:12px;line-height:1.5}
+.warn{background:var(--accent-soft);border:1px solid var(--accent-line);color:var(--accent);
+  font-size:11.5px;padding:7px 9px;border-radius:var(--radius-sm);margin-bottom:12px;line-height:1.5}
 .spinner{display:inline-block;width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);
   border-radius:50%;animation:spin .8s linear infinite;vertical-align:-1px}
 @keyframes spin{to{transform:rotate(360deg)}}
-.err{color:var(--red);font-size:12px;padding:8px 0}
-code{font-family:var(--mono);background:var(--surface-3);padding:1px 4px;border-radius:3px;font-size:.92em}
-pre{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:10px;
+.err{color:var(--danger);font-size:12px;padding:8px 0}
+code{font-family:var(--mono);background:var(--surface-2);padding:1px 4px;border-radius:4px;font-size:.92em}
+pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px;
   overflow-x:auto;font-family:var(--mono);font-size:12px;margin:8px 0}
 
 /* ============================================================
@@ -222,7 +255,7 @@ pre{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;p
      手指滑动全被遮罩吃掉、一碰就关（rag-on-book 踩过）。 */
   .menu-btn{display:block}
   .chat{padding:14px 12px 8px; gap:12px}
-  .composer{padding:10px 12px 12px}
+  .composer{padding:11px 14px 13px}
   .topbar{padding:0 10px; gap:8px; height:46px}
   /* 手机一行放不下：品牌和仓库说明都隐藏，仓库选择器吃满剩余宽度。
      会话名也不占顶栏 —— 抽屉里有完整会话列表。 */
@@ -243,7 +276,7 @@ pre{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;p
 /* 520 以下：更窄的机型 */
 @media(max-width:520px){
   .chat{padding:12px 10px 6px}
-  .send{padding:10px 14px}
+  .send{padding:0 14px}
   textarea#q{font-size:16px}   /* iOS 聚焦时自动放大 —— <16px 会触发缩放 */
 }
 
@@ -608,7 +641,7 @@ async function send() {
     const ans = stopped ? '（已被你停止）' : (d.answer || '');
     box.insertAdjacentHTML('beforeend',
       `<div class="msg"><div class="who">GitChat</div><div class="bubble">${md(ans)}</div>${ev}` +
-      `<div class="hint" style="max-width:860px;margin:6px 0 0"><span>${stats.tool_calls || 0} 次工具调用 · ${d.llm_ms || 0}ms</span></div></div>`);
+      `<div class="hint" style="max-width:820px;margin:6px 0 0"><span>${stats.tool_calls || 0} 次工具调用 · ${d.llm_ms || 0}ms</span></div></div>`);
     document.getElementById('sessTitle').textContent = text.slice(0, 24);
     await loadSessions();
   } catch (e) {
