@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""
+server.py — gitchat 后端（端口 84）
+
+用 git 历史当证据回答「这个项目是怎么演化成今天这样的」。
+
+依赖方向（2026-12-27 定）：
+  gitchat → rag-on-book（会话层：sessions/messages CRUD）
+  gitchat → minimal-agent-v2 内核（ConversationLoop / ToolRunner）
+  rag-on-book 与 gitchat 互不依赖。
+
+**本进程只注册 git 工具**（git_tools.py）—— 不 import ragbook_tools，
+所以发给模型的 tools 数组里天然只有 git 工具，不需要按会话切工具集。
+
+**token 鉴权**：所有 /api/* 都要带 token（默认 __TOKEN__）。
+方式二选一：HTTP header `X-GitChat-Token` 或 query `?token=`。
+前端首次访问 /gitchat/?token=xxx 后存进 localStorage，之后走 header。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+
+# ---------- 路径 ----------
+GIT_DIR = os.path.dirname(os.path.abspath(__file__))
+RAGBOOK_DIR = os.environ.get("RAGBOOK_DIR", "__LOCAL_ROOT__/rag-on-book")
+KERNEL_DIR = os.environ.get("KERNEL_DIR", "__LOCAL_ROOT__/ragbook-agent")
+
+# 会话库独立 —— 不跟 rag-on-book 抢同一个 sqlite 文件。
+# 必须在 import web 之前设好（web.py 读这个环境变量决定 DB_PATH）。
+os.environ.setdefault("RAGBOOK_DB_PATH", os.path.join(GIT_DIR, "data", "sessions.db"))
+os.makedirs(os.path.join(GIT_DIR, "data"), exist_ok=True)
+
+# 插入顺序：内核先、本仓最后 → 本仓模块优先（同名模块不遮蔽）
+for p in (KERNEL_DIR, RAGBOOK_DIR, GIT_DIR):
+    if p and p not in sys.path:
+        sys.path.insert(0, p)
+
+from flask import Flask, jsonify, request, Response  # noqa: E402
+
+import tool_runner                    # noqa: E402
+import git_data                       # noqa: E402
+import git_cache                      # noqa: E402
+import git_tools                      # noqa: E402  # import 即注册 11 个 git 工具
+import repos as repos_mod            # noqa: E402
+import web as session_mod             # noqa: E402  # rag-on-book 的会话层（复用）
+import git_page                       # noqa: E402
+
+from llm_client import LLMClient          # noqa: E402
+from conversation_loop import ConversationLoop  # noqa: E402
+from tool_runner import ToolRunner        # noqa: E402
+from loop_controller import LoopController  # noqa: E402
+
+# ---------- 配置 ----------
+
+MODEL = os.environ.get("GITCHAT_MODEL", "deepseek-chat")
+BASE_URL = os.environ.get("GITCHAT_BASE_URL", "https://api.deepseek.com/v1")
+MAX_TURNS = int(os.environ.get("GITCHAT_MAX_TURNS", "14"))
+HISTORY_CAP = 40
+PORT = int(os.environ.get("GITCHAT_PORT", "84"))
+TOKEN = os.environ.get("GITCHAT_TOKEN", "__TOKEN__")
+
+app = Flask(__name__)
+
+
+def _load_env_keys() -> None:
+    """把 ~/.hermes/.env 的 KEY=VALUE 读进环境（不覆盖已有）。不打印任何值。"""
+    env_path = os.path.expanduser("~/.hermes/.env")
+    if not os.path.exists(env_path):
+        return
+    with open(env_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            os.environ.setdefault(k.strip(), v.strip())
+
+
+_load_env_keys()
+_api_key = os.environ.get("DEEPSEEK_API_KEY", "")
+
+
+def _llm() -> LLMClient:
+    return LLMClient(model=MODEL, base_url=BASE_URL, api_key=_api_key)
+
+
+# ---------- 鉴权 ----------
+
+def _check_token() -> bool:
+    """校验 token：header X-GitChat-Token 或 query ?token=。"""
+    supplied = (request.headers.get("X-GitChat-Token")
+                or request.args.get("token")
+                or "").strip()
+    return bool(supplied) and supplied == TOKEN
+
+
+@app.before_request
+def _guard():
+    """除静态页与健康检查外，全部要 token。"""
+    path = request.path
+    if path in ("/healthz", "/favicon.ico"):
+        return None
+    if path == "/" and request.args.get("token") == TOKEN:
+        return None
+    if not _check_token():
+        return jsonify({"error": "需要 token（header X-GitChat-Token 或 ?token=）"}), 401
+    return None
+
+
+# ---------- 页面 ----------
+
+@app.route("/")
+def index():
+    """gitchat 前端（独立页面，不复用 rag-on-book 的 INDEX_HTML）。"""
+    return Response(git_page.INDEX_HTML, mimetype="text/html")
+
+
+@app.route("/healthz")
+def healthz():
+    return jsonify({
+        "ok": True,
+        "kernel": "minimal-agent-v2",
+        "model": MODEL,
+        "tools": list(git_tools.GIT_TOOL_NAMES),
+        "repos": [r["id"] for r in repos_mod.list_repos()],
+        "db": session_mod.DB_PATH,
+    })
+
+
+# ---------- API ----------
+
+@app.route("/api/repos")
+def api_repos():
+    """可用仓库列表（前端下拉）。"""
+    return jsonify(repos_mod.list_repos())
+
+
+@app.route("/api/repo-info")
+def api_repo_info():
+    """仓库速览（右栏）：概况 + 热点 + 贡献者。
+
+    聚合统计走缓存 —— 实测无缓存时 hermes-agent-plus 要 48s
+    （hotspots 22.8s + authors 25s），缓存后毫秒级。
+    缓存键含 HEAD sha —— 拉了新代码自动失效。
+    """
+    repo_id = request.args.get("repo") or ""
+    try:
+        path = repos_mod.repo_path(repo_id)
+    except repos_mod.RepoNotFound:
+        return jsonify({"error": f"仓库不在白名单里: {repo_id}"}), 400
+
+    ov = git_cache.cached_aggregate(repo_id, path, "overview",
+                                     lambda: git_data.repo_overview(path))
+    hot = git_cache.cached_aggregate(repo_id, path, "hotspots",
+                                     lambda: {"items": git_data.hotspots(path, limit=12)})
+    aut = git_cache.cached_aggregate(repo_id, path, "authors",
+                                     lambda: {"items": git_data.git_authors(path, limit=12)})
+
+    head_parts = ov.get("head") or []
+    return jsonify({
+        "id": repo_id,
+        "head_short": head_parts[1] if len(head_parts) > 1 else "",
+        "commit_count": ov.get("commit_count", 0),
+        "first_commit_date": ov.get("first_commit_date", ""),
+        "last_commit_date": ov.get("last_commit_date", ""),
+        "author_count": ov.get("author_count", 0),
+        "current_branch": ov.get("current_branch", ""),
+        "shallow": ov.get("shallow", False),
+        "shallow_note": ov.get("shallow_note", ""),
+        "hotspots": hot.get("items", []),
+        "authors": aut.get("items", []),
+        "cached": bool(ov.get("cached")),
+    })
+
+
+@app.route("/api/sessions")
+def api_sessions_list():
+    return jsonify({"sessions": session_mod.list_sessions(limit=50)})
+
+
+@app.route("/api/sessions", methods=["POST"])
+def api_sessions_create():
+    data = session_mod._parse_json_body()
+    # gitchat 的会话绑定的是仓库 —— 复用 rag-on-book 会话层的 book 列存 repo id
+    sid = session_mod.get_or_create_session(None, book=data.get("repo") or None)
+    return jsonify({"session_id": sid})
+
+
+@app.route("/api/session/<sid>", methods=["GET", "DELETE"])
+def api_session(sid):
+    if request.method == "DELETE":
+        session_mod.delete_session(sid)
+        return jsonify({"ok": True})
+    msgs = session_mod.get_messages(sid)
+    with session_mod._db() as c:
+        row = c.execute("SELECT title FROM sessions WHERE id=?", (sid,)).fetchone()
+    return jsonify({
+        "session_id": sid,
+        "title": (row["title"] if row else "新对话"),
+        "messages": msgs,
+    })
+
+
+@app.route("/api/sessions/<sid>/rename", methods=["POST"])
+def api_sessions_rename(sid):
+    data = session_mod._parse_json_body()
+    session_mod.rename_session(sid, data.get("title") or "")
+    return jsonify({"ok": True})
+
+
+def _system_prompt(repo_id: str) -> str:
+    try:
+        m = repos_mod.get_repo(repo_id)
+        display = m.get("display", repo_id)
+        desc = m.get("description", "")
+    except Exception:
+        display, desc = repo_id, ""
+    return f"""你是「{display}」的代码考古搭子，用 git 历史回答「这个项目是怎么变成今天这样的」。
+
+当前分析的仓库：{display}{('（' + desc + '）') if desc else ''}
+
+可用工具：
+- repo_overview：仓库概况（提交数 / 时间跨度 / 贡献者数 / 是否浅克隆）
+- git_log：提交历史（可按作者 / 关键字 / 文件路径 / 时间过滤）
+- commit_detail：单个提交改了哪些文件、增删多少行
+- file_history：某文件的演化史（含改名追踪）
+- code_grep：代码关键词搜索（**用标识符搜**，如 "class ConversationLoop"，不要用自然语言）
+- code_read：读文件片段
+- file_symbols：列文件里的符号
+- git_authors：贡献者统计
+- hotspots：热点文件（改动最频繁 = 核心或设计不稳）
+- list_repos / switch_repo：查看或切换仓库
+
+回答规则：
+1. **先查后答**。每个结论都要有工具返回的证据（sha / 文件路径 / 行号），引用时写出来。
+2. 回答「为什么这么设计」时，走 git_log → commit_detail 的路径：先找到那次改动，再看它改了什么。
+3. 说清楚这是**推断**还是**事实**。commit message 里的意图是作者的说法，不是事实。
+4. 仓库可能是**浅克隆**（历史有边界）—— 如果 repo_overview 报了 shallow，要在回答里说明「更早的提交看不到」。
+5. 用户问「这个功能在哪实现」时，先 code_grep 定位符号，再 code_read 看实现。
+6. **控制工具调用次数**：最多 6 次工具调用就够回答一个问题了。
+   一次调用拿回的信息往往够用，不要为"更全面"反复调同一个工具。
+   工具调用到一半就该开始写答案 —— 先给结论，再补证据。
+7. 回答用中文，结构清晰。长度与问题匹配，不要为了显得全而堆砌。"""
+
+
+@app.route("/api/ask", methods=["POST"])
+def api_ask():
+    data = session_mod._parse_json_body()
+    query = (data.get("query") or "").strip()
+    if not query:
+        return jsonify({"error": "query 不能为空"}), 400
+
+    repo_id = data.get("repo") or None
+    if repo_id:
+        try:
+            repos_mod.get_repo(repo_id)
+        except repos_mod.RepoNotFound:
+            return jsonify({"error": f"仓库不在白名单里: {repo_id}"}), 400
+    else:
+        repo_id = (repos_mod.list_repo_ids() or [None])[0]
+        if repo_id is None:
+            return jsonify({"error": "没有可用仓库"}), 503
+
+    sid = session_mod.get_or_create_session(data.get("session_id"), book=repo_id)
+    git_tools.set_current_repo(repo_id)
+
+    history = [
+        {"role": m["role"], "content": m["content"]}
+        for m in session_mod.get_messages(sid)
+        if m["role"] in ("user", "assistant")
+    ][-HISTORY_CAP:]
+
+    t0 = time.time()
+    try:
+        loop = ConversationLoop(
+            llm=_llm(),
+            tools=ToolRunner(verbose=False),
+            controller=LoopController(max_turns=MAX_TURNS, verbose=False),
+            max_context_tokens=100000,
+        )
+        result = loop.run(
+            query,
+            system_prompt=_system_prompt(repo_id),
+            initial_messages=history,
+        )
+    except Exception as e:
+        return jsonify({"error": f"内核执行失败: {e}"}), 500
+    llm_ms = int((time.time() - t0) * 1000)
+
+    answer = (result.get("final_response") or "").strip() or "（内核未返回正文）"
+    evidence = _extract_evidence(result.get("messages") or [])
+
+    session_mod.add_message(sid, "user", query)
+    session_mod.add_message(sid, "assistant", answer, hits=evidence, llm_ms=llm_ms)
+    session_mod.auto_title_if_new(sid, query)
+
+    return jsonify({
+        "session_id": sid,
+        "answer": answer,
+        "evidence": evidence,
+        "repo": repo_id,
+        "llm_ms": llm_ms,
+        "agent_stats": {
+            "api_calls": result.get("api_calls", 0),
+            "tool_calls": result.get("tool_calls", 0),
+            "exit_reason": result.get("exit_reason", ""),
+        },
+    })
+
+
+def _extract_evidence(messages: list[dict]) -> list[dict]:
+    """从工具观测里抽出「证据卡片」：commit / 文件 / 代码行。
+
+    git 工具的观测是 JSON 字符串，但形状各不相同 —— 按工具名分派，
+    每种形状映射成统一的卡片结构，前端只认一种形状。
+    """
+    cards: list[dict] = []
+    for msg in messages:
+        if msg.get("role") != "tool":
+            continue
+        try:
+            data = json.loads(msg.get("content") or "")
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(data, (list, dict)):
+            continue
+
+        # git_log / file_history → commit 卡片
+        if isinstance(data, list) and data and isinstance(data[0], dict) and "sha" in data[0] and "subject" in data[0]:
+            for r in data[:10]:
+                cards.append({
+                    "kind": "commit",
+                    "title": f"{r.get('short','')} {r.get('subject','')}",
+                    "meta": f"{r.get('author','')} · {r.get('date','')}",
+                    "detail": r.get("sha", ""),
+                })
+        # commit_detail → 文件卡片
+        elif isinstance(data, dict) and "files" in data:
+            for f in data["files"][:10]:
+                cards.append({
+                    "kind": "file",
+                    "title": f.get("path", ""),
+                    "meta": f"+{f.get('add',0)} -{f.get('del',0)}",
+                    "detail": data.get("short", ""),
+                })
+        # code_grep → 代码行卡片
+        elif isinstance(data, list) and data and isinstance(data[0], dict) and "text" in data[0]:
+            # 优先代码文件（.py/.ts/.js/.go/...），markdown 文档排后面 ——
+            # 用户问的是"代码怎么实现"，文档里的引用不如源码本身有说服力。
+            CODE_EXT = (".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java",
+                        ".kt", ".c", ".cpp", ".h", ".hpp", ".rb", ".php", ".swift")
+            code_rows = [r for r in data if (r.get("path") or "").endswith(CODE_EXT)]
+            other_rows = [r for r in data if not (r.get("path") or "").endswith(CODE_EXT)]
+            for r in (code_rows + other_rows)[:12]:
+                cards.append({
+                    "kind": "code",
+                    "title": f"{r.get('path','')}:{r.get('line','')}",
+                    "meta": "",
+                    "detail": (r.get("text", "") or "")[:200],
+                })
+    return cards
+
+
+if __name__ == "__main__":
+    session_mod.init_db()
+    print(f"gitchat: port={PORT} model={MODEL} tools={len(git_tools.GIT_TOOL_NAMES)}")
+    app.run(host="127.0.0.1", port=PORT, threaded=True)

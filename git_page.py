@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""
+git_page.py — gitchat 独立前端页面
+
+**为什么不复用 rag-on-book 的 INDEX_HTML**（照 share_page.py 的路子）：
+  两者的信息架构没有交集 ——
+    书：      书下拉 / 章节目录树 / 引用(章节›小节) / 原文抽屉
+    代码项目：仓库下拉 / 目录结构 / 引用(sha+文件+行) / diff 抽屉
+  硬复用要加一堆 if (kind=='book') 分支，正是我们刚在 rag-on-book 里删掉的东西。
+  这里是一个独立模板，零共享状态。
+
+页面结构（三栏）：
+  左：仓库下拉 + 会话列表
+  中：聊天消息流 + 证据卡片 + 输入框
+  右：仓库速览（概况 / 热点 / 贡献者）
+"""
+
+import html as _html
+
+_INDEX_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GitChat — 代码考古</title>
+<style>
+:root{
+  --bg:#0f1115; --surface:#161920; --surface-2:#1d212a; --surface-3:#252a35;
+  --fg:#e6e8ee; --fg-dim:#9aa3b2; --fg-faint:#6b7480;
+  --line:#2a2f3a; --line-soft:#222732;
+  --accent:#5b9cf8; --accent-dim:#2f5c96; --accent-line:#3d6ea8;
+  --green:#4ec98a; --orange:#f0a552; --red:#ef6b6b; --purple:#a78bfa;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--fg);
+  font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  overflow:hidden;
+}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:none}
+
+/* ---- 布局 ---- */
+.app{display:grid;grid-template-columns:240px 1fr 300px;height:100vh}
+@media(max-width:1180px){.app{grid-template-columns:210px 1fr}.side-right{display:none}}
+@media(max-width:820px){.app{grid-template-columns:1fr}.side-left{display:none}}
+
+/* ---- 顶栏 ---- */
+.topbar{
+  grid-column:1/-1; height:48px; display:flex; align-items:center; gap:12px;
+  padding:0 14px; background:var(--surface); border-bottom:1px solid var(--line);
+}
+.brand{font-weight:650; letter-spacing:.3px; display:flex; align-items:center; gap:7px}
+.brand .dot{width:8px;height:8px;border-radius:50%;background:var(--green)}
+.brand .sub{font-size:11px;color:var(--fg-faint);font-weight:400}
+.repo-select{
+  background:var(--surface-2); border:1px solid var(--line); border-radius:6px;
+  padding:5px 9px; min-width:200px; max-width:340px;
+}
+.repo-select:focus{outline:none;border-color:var(--accent-line)}
+.repo-meta{font-size:12px;color:var(--fg-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.spacer{flex:1}
+.btn{
+  padding:5px 11px; border-radius:6px; border:1px solid var(--line);
+  background:var(--surface-2); color:var(--fg-dim); font-size:12.5px;
+}
+.btn:hover{background:var(--surface-3);color:var(--fg)}
+.btn.primary{background:var(--accent-dim);border-color:var(--accent-line);color:#fff}
+.btn.primary:hover{background:var(--accent-line)}
+.sess-title{font-size:13px;color:var(--fg-dim);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---- 左栏 ---- */
+.side-left{background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden}
+.side-head{padding:10px 12px;border-bottom:1px solid var(--line-soft);display:flex;align-items:center;gap:8px}
+.side-head h3{margin:0;font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--fg-faint);font-weight:600}
+.side-list{flex:1;overflow-y:auto;padding:6px}
+.sess-item{padding:8px 10px;border-radius:6px;cursor:pointer;margin-bottom:2px;border:1px solid transparent}
+.sess-item:hover{background:var(--surface-2)}
+.sess-item.active{background:var(--surface-3);border-color:var(--line)}
+.sess-item .t{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sess-item .m{font-size:11px;color:var(--fg-faint);margin-top:2px;display:flex;gap:8px}
+.empty-hint{padding:18px 12px;color:var(--fg-faint);font-size:12px;text-align:center}
+
+/* ---- 中栏 ---- */
+.main{display:flex;flex-direction:column;overflow:hidden}
+.chat{flex:1;overflow-y:auto;padding:20px 24px;display:flex;flex-direction:column;gap:16px}
+.msg{max-width:860px;width:100%;margin:0 auto}
+.msg.user{align-self:flex-end}
+.msg .bubble{
+  padding:11px 14px; border-radius:10px; white-space:pre-wrap; word-break:break-word;
+  background:var(--surface-2); border:1px solid var(--line);
+}
+.msg.user .bubble{background:var(--accent-dim);border-color:var(--accent-line);color:#fff}
+.msg .who{font-size:11px;color:var(--fg-faint);margin-bottom:5px;text-transform:uppercase;letter-spacing:.6px}
+.evidence{display:flex;flex-direction:column;gap:5px;margin-top:9px}
+.ev{
+  font-size:12px; background:var(--surface); border:1px solid var(--line-soft);
+  border-left:2px solid var(--accent); border-radius:5px; padding:6px 9px;
+  font-family:var(--mono); display:flex; gap:9px; align-items:baseline;
+}
+.ev .k{font-size:10px;color:var(--fg-faint);text-transform:uppercase;letter-spacing:.5px;flex-shrink:0}
+.ev .ti{color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ev .me{color:var(--fg-faint);font-size:11px;flex-shrink:0}
+.ev.commit{border-left-color:var(--purple)}
+.ev.file{border-left-color:var(--orange)}
+.ev.code{border-left-color:var(--green)}
+.ev .detail{color:var(--fg-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
+.composer{padding:12px 24px 16px;border-top:1px solid var(--line);background:var(--surface)}
+.input-wrap{max-width:860px;margin:0 auto}
+.input-row{display:flex;gap:8px;align-items:flex-end}
+textarea#q{
+  flex:1; resize:none; background:var(--surface-2); border:1px solid var(--line);
+  border-radius:8px; padding:10px 12px; min-height:44px; max-height:180px; outline:none;
+}
+textarea#q:focus{border-color:var(--accent-line)}
+.send{padding:10px 18px;border-radius:8px;background:var(--accent-dim);border:1px solid var(--accent-line);color:#fff}
+.send:hover{background:var(--accent-line)}
+.send:disabled{opacity:.5;cursor:not-allowed}
+.hint{max-width:860px;margin:6px auto 0;font-size:11px;color:var(--fg-faint);display:flex;justify-content:space-between}
+
+/* ---- 右栏 ---- */
+.side-right{background:var(--surface);border-left:1px solid var(--line);overflow-y:auto;padding:14px}
+.card{margin-bottom:16px}
+.card h4{
+  margin:0 0 8px;font-size:11px;text-transform:uppercase;letter-spacing:.8px;
+  color:var(--fg-faint);font-weight:600;display:flex;justify-content:space-between;align-items:center;
+}
+.kv{display:flex;justify-content:space-between;font-size:12.5px;padding:3px 0;border-bottom:1px solid var(--line-soft)}
+.kv .k{color:var(--fg-dim)}
+.kv .v{font-family:var(--mono);font-size:12px;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60%}
+.bar{height:4px;background:var(--surface-3);border-radius:2px;overflow:hidden;margin-top:2px}
+.bar i{display:block;height:100%;background:var(--accent)}
+.hot{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:3px 0;font-family:var(--mono)}
+.hot .p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
+.hot .n{color:var(--fg-faint);flex-shrink:0}
+.warn{background:rgba(240,165,82,.12);border:1px solid rgba(240,165,82,.3);color:var(--orange);
+  font-size:11.5px;padding:7px 9px;border-radius:6px;margin-bottom:12px;line-height:1.5}
+.spinner{display:inline-block;width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);
+  border-radius:50%;animation:spin .8s linear infinite;vertical-align:-1px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.err{color:var(--red);font-size:12px;padding:8px 0}
+code{font-family:var(--mono);background:var(--surface-3);padding:1px 4px;border-radius:3px;font-size:.92em}
+pre{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:10px;
+  overflow-x:auto;font-family:var(--mono);font-size:12px;margin:8px 0}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div class="brand"><span class="dot"></span>GitChat<span class="sub">代码考古</span></div>
+    <select class="repo-select" id="repoSel" onchange="onRepoChange(this.value)"></select>
+    <span class="repo-meta" id="repoMeta"></span>
+    <span class="spacer"></span>
+    <span class="sess-title" id="sessTitle">新对话</span>
+    <button class="btn" onclick="newSession()">新对话</button>
+  </div>
+
+  <div class="side-left">
+    <div class="side-head"><h3>会话</h3><span class="spacer"></span></div>
+    <div class="side-list" id="sessList"><div class="empty-hint">加载中…</div></div>
+  </div>
+
+  <div class="main">
+    <div class="chat" id="msgs"></div>
+    <div class="composer">
+      <div class="input-wrap">
+        <div class="input-row">
+          <textarea id="q" placeholder="问：这个项目是怎么演化成今天这样的？" onkeydown="onKey(event)"></textarea>
+          <button class="send" id="btn" onclick="send()">发送</button>
+        </div>
+        <div class="hint"><span id="hintLeft"></span><span>Enter 发送 · Shift+Enter 换行</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="side-right" id="sideRight"><div class="empty-hint">选择一个仓库</div></div>
+</div>
+
+<script>
+const BASE = location.pathname.endsWith('/') ? location.pathname : location.pathname.replace(/[^/]*$/, '');
+const TOKEN = localStorage.getItem('gitchat_token') || new URLSearchParams(location.search).get('token') || '';
+if (TOKEN) localStorage.setItem('gitchat_token', TOKEN);
+
+let REPOS = [], REPO = null, SID = null, SESSIONS = [];
+
+async function api(path, opts = {}) {
+  opts.headers = Object.assign({'X-GitChat-Token': TOKEN}, opts.headers || {});
+  if (opts.body && typeof opts.body !== 'string') {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(opts.body);
+  }
+  const r = await fetch(BASE + path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+// md 渲染（轻量：代码块 + 行内 code + 粗体）
+function md(text) {
+  let s = esc(text);
+  s = s.replace(/```([\s\S]*?)```/g, (_, code) => '<pre>' + code.replace(/^\n/, '').replace(/\n$/, '') + '</pre>');
+  s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  return s;
+}
+
+async function init() {
+  try {
+    REPOS = await api('api/repos');
+  } catch (e) {
+    document.getElementById('msgs').innerHTML =
+      '<div class="msg"><div class="err">加载仓库失败：' + esc(e.message) +
+      '<br>如果没带 token，请在地址后加 ?token=__TOKEN__</div></div>';
+    return;
+  }
+  const sel = document.getElementById('repoSel');
+  if (!REPOS.length) {
+    sel.innerHTML = '<option>没有可用仓库</option>';
+    return;
+  }
+  const urlRepo = new URLSearchParams(location.search).get('repo');
+  const saved = localStorage.getItem('gitchat_repo');
+  REPO = (urlRepo && REPOS.find(r => r.id === urlRepo)?.id)
+       || (saved && REPOS.find(r => r.id === saved)?.id)
+       || REPOS[0].id;
+  sel.innerHTML = REPOS.map(r => `<option value="${esc(r.id)}"${r.id === REPO ? ' selected' : ''}>${esc(r.display || r.id)}</option>`).join('');
+  await onRepoChange(REPO);
+}
+
+async function onRepoChange(id) {
+  REPO = id;
+  localStorage.setItem('gitchat_repo', id);
+  const m = REPOS.find(r => r.id === id) || {};
+  document.getElementById('repoMeta').textContent = m.description || '';
+  await loadRepoInfo(id);
+  await loadSessions();
+}
+
+async function loadRepoInfo(id) {
+  const box = document.getElementById('sideRight');
+  box.innerHTML = '<div class="empty-hint"><span class="spinner"></span> 读取仓库…</div>';
+  try {
+    const r = await fetch(BASE + 'api/repo-info?repo=' + encodeURIComponent(id), {
+      headers: {'X-GitChat-Token': TOKEN}
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+    let h = '';
+    if (d.shallow) {
+      h += `<div class="warn">浅克隆仓库 —— 历史有边界，${esc(d.first_commit_date || '')} 之前的提交看不到。</div>`;
+    }
+    h += '<div class="card"><h4>概况</h4>';
+    h += kv('提交数', d.commit_count);
+    h += kv('时间跨度', (d.first_commit_date || '?') + ' → ' + (d.last_commit_date || '?'));
+    h += kv('贡献者', d.author_count);
+    h += kv('当前分支', d.current_branch);
+    h += kv('HEAD', d.head_short || '');
+    h += '</div>';
+    if ((d.hotspots || []).length) {
+      h += '<div class="card"><h4>热点文件 <span class="n">改动最频繁</span></h4>';
+      const mx = d.hotspots[0].churn || 1;
+      for (const f of d.hotspots) {
+        h += `<div class="hot"><span class="p" title="${esc(f.path)}">${esc(f.path)}</span><span class="n">${f.changes}次</span></div>`;
+        h += `<div class="bar"><i style="width:${Math.round((f.churn || 0) / mx * 100)}%"></i></div>`;
+      }
+      h += '</div>';
+    }
+    if ((d.authors || []).length) {
+      h += '<div class="card"><h4>贡献者</h4>';
+      for (const a of d.authors.slice(0, 10)) {
+        h += `<div class="hot"><span class="p" title="${esc(a.author)}">${esc(a.author)}</span><span class="n">${a.commits}</span></div>`;
+      }
+      h += '</div>';
+    }
+    box.innerHTML = h;
+  } catch (e) {
+    box.innerHTML = '<div class="err">' + esc(e.message) + '</div>';
+  }
+}
+
+function kv(k, v) {
+  return `<div class="kv"><span class="k">${esc(k)}</span><span class="v" title="${esc(v)}">${esc(v)}</span></div>`;
+}
+
+async function loadSessions() {
+  try {
+    const d = await api('api/sessions');
+    SESSIONS = d.sessions || [];
+  } catch (e) { SESSIONS = []; }
+  const box = document.getElementById('sessList');
+  if (!SESSIONS.length) {
+    box.innerHTML = '<div class="empty-hint">还没有会话<br>点右上「新对话」开始</div>';
+    return;
+  }
+  box.innerHTML = SESSIONS.map(s => `
+    <div class="sess-item${s.id === SID ? ' active' : ''}" onclick="switchSession('${esc(s.id)}')">
+      <div class="t">${esc(s.title || '新对话')}</div>
+      <div class="m"><span>${s.msg_count || 0} 条</span>${s.book ? '<span>' + esc(s.book) + '</span>' : ''}</div>
+    </div>`).join('');
+}
+
+async function newSession() {
+  try {
+    const d = await api('api/sessions', {method: 'POST', body: {repo: REPO}});
+    SID = d.session_id;
+    document.getElementById('msgs').innerHTML = '';
+    document.getElementById('sessTitle').textContent = '新对话';
+    await loadSessions();
+  } catch (e) { alert(e.message); }
+}
+
+async function switchSession(id) {
+  try {
+    const d = await api('api/session/' + id);
+    SID = id;
+    document.getElementById('sessTitle').textContent = d.title || '新对话';
+    const box = document.getElementById('msgs');
+    box.innerHTML = (d.messages || []).map(m => renderMsg(m)).join('');
+    box.scrollTop = box.scrollHeight;
+    await loadSessions();
+  } catch (e) { alert(e.message); }
+}
+
+function renderMsg(m) {
+  const isUser = m.role === 'user';
+  let ev = '';
+  if (m.hits && m.hits.length) {
+    ev = '<div class="evidence">' + m.hits.map(h =>
+      `<div class="ev ${esc(h.kind || '')}"><span class="k">${esc(h.kind || '')}</span>` +
+      `<span class="ti">${esc(h.title || '')}</span>` +
+      (h.meta ? `<span class="me">${esc(h.meta)}</span>` : '') +
+      (h.detail ? `<span class="detail">${esc(h.detail)}</span>` : '') +
+      '</div>').join('') + '</div>';
+  }
+  return `<div class="msg ${isUser ? 'user' : ''}">
+    <div class="who">${isUser ? '我' : 'GitChat'}</div>
+    <div class="bubble">${md(m.content || '')}</div>${ev}</div>`;
+}
+
+function onKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+}
+
+async function send() {
+  const q = document.getElementById('q');
+  const text = q.value.trim();
+  if (!text) return;
+  const btn = document.getElementById('btn');
+  btn.disabled = true;
+  q.value = '';
+  const box = document.getElementById('msgs');
+  box.insertAdjacentHTML('beforeend', `<div class="msg user"><div class="who">我</div><div class="bubble">${md(text)}</div></div>`);
+  box.insertAdjacentHTML('beforeend', '<div class="msg" id="pending"><div class="who">GitChat</div><div class="bubble"><span class="spinner"></span> 查仓库…</div></div>');
+  box.scrollTop = box.scrollHeight;
+  try {
+    const d = await api('api/ask', {method: 'POST', body: {query: text, session_id: SID, repo: REPO}});
+    SID = d.session_id;
+    let ev = '';
+    if (d.evidence && d.evidence.length) {
+      ev = '<div class="evidence">' + d.evidence.map(h =>
+        `<div class="ev ${esc(h.kind || '')}"><span class="k">${esc(h.kind || '')}</span>` +
+        `<span class="ti">${esc(h.title || '')}</span>` +
+        (h.meta ? `<span class="me">${esc(h.meta)}</span>` : '') +
+        (h.detail ? `<span class="detail">${esc(h.detail)}</span>` : '') +
+        '</div>').join('') + '</div>';
+    }
+    const stats = d.agent_stats || {};
+    const pend = document.getElementById('pending');
+    if (pend) pend.outerHTML =
+      `<div class="msg"><div class="who">GitChat</div><div class="bubble">${md(d.answer || '')}</div>${ev}` +
+      `<div class="hint" style="max-width:860px;margin:6px 0 0"><span>${stats.tool_calls || 0} 次工具调用 · ${d.llm_ms || 0}ms</span></div></div>`;
+    document.getElementById('sessTitle').textContent = text.slice(0, 24);
+    await loadSessions();
+  } catch (e) {
+    const pend = document.getElementById('pending');
+    if (pend) pend.outerHTML = `<div class="msg"><div class="who">GitChat</div><div class="err">${esc(e.message)}</div></div>`;
+  } finally {
+    btn.disabled = false;
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+init();
+</script>
+</body>
+</html>
+"""
+
+INDEX_HTML = _INDEX_HTML

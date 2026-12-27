@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""
+git_tools.py — git 分析能力包装成 agent 工具集
+
+数据源 = 一个 git 仓库。switch_repo 切换后，所有工具都打向那个仓库。
+
+工具清单：
+  list_repos      列出可分析仓库
+  switch_repo     切换当前数据源（仓库）
+  repo_overview   仓库概况（提交数/时间跨度/贡献者/浅克隆标记）
+  git_log         提交历史（作者/关键字/路径/时间过滤）
+  commit_detail   单个提交的详情（改动文件 + 增删行）
+  file_history    某文件的演化史（含改名追踪）
+  code_grep       代码关键词检索（走 git 索引）
+  code_read       读文件片段
+  file_symbols    列文件里的符号
+  git_authors     贡献者统计
+  hotspots        热点文件（churn）
+
+复用约定：git 命令只有 git_data.py 一处执行（Q1 单一来源），
+本模块只做参数校验 + 观测格式化，不自己跑 subprocess。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+# 本仓
+GIT_DIR = os.path.dirname(os.path.abspath(__file__))
+if GIT_DIR not in sys.path:
+    sys.path.insert(0, GIT_DIR)
+
+# 内核（minimal-agent-v2 的 checkout）—— 提供 register_external
+KERNEL_DIR = os.environ.get("KERNEL_DIR", "__LOCAL_ROOT__/ragbook-agent")
+if KERNEL_DIR not in sys.path:
+    sys.path.insert(0, KERNEL_DIR)
+
+from tool_runner import register_external  # noqa: E402  (V2 内核)
+
+import git_data                       # noqa: E402
+import repos as repos_mod             # noqa: E402
+
+# ---------- 当前数据源（仓库）状态 ----------
+
+_CURRENT = {"repo": None}
+
+
+def set_current_repo(repo_id: str | None) -> None:
+    """宿主（server）在每次 /api/ask 时按请求设置当前仓库。
+
+    switch_repo 工具在会话中途切换时也走这里 —— 单一改口点。
+    """
+    if repo_id is not None:
+        repos_mod.get_repo(repo_id)      # 校验在白名单里
+    _CURRENT["repo"] = repo_id
+
+
+def _require_repo() -> str:
+    if not _CURRENT["repo"]:
+        raise RuntimeError("当前没有选定的仓库 —— 先调 switch_repo")
+    return _CURRENT["repo"]
+
+
+def _path(repo_id: str) -> str:
+    return repos_mod.repo_path(repo_id)
+
+
+def _fmt(obj, max_items: int = 20) -> str:
+    """把结构化结果压成给模型看的紧凑观测（JSON 字符串）。"""
+    if isinstance(obj, list):
+        obj = obj[:max_items]
+    return json.dumps(obj, ensure_ascii=False, indent=None)
+
+
+# ---------- 工具实现 ----------
+
+def t_list_repos() -> str:
+    """列出所有可分析的 git 仓库。
+
+    Returns:
+        JSON: [{id, display, description, available}]
+    """
+    repos = repos_mod.list_repos()
+    return _fmt([{
+        "id": r["id"],
+        "display": r.get("display", r["id"]),
+        "description": r.get("description", ""),
+        "available": r.get("available", False),
+    } for r in repos])
+
+
+def t_switch_repo(repo: str) -> str:
+    """切换当前分析的仓库。
+
+    Args:
+        repo: 仓库 id（先用 list_repos 看有哪些）
+    """
+    m = repos_mod.get_repo(repo)          # 不在白名单 → RepoNotFound
+    _CURRENT["repo"] = repo
+    return _fmt({
+        "switched": repo,
+        "display": m.get("display", repo),
+        "path": m["path"],
+        "description": m.get("description", ""),
+    })
+
+
+def t_repo_overview(repo: str = "") -> str:
+    """看仓库概况：提交数、时间跨度、贡献者数、当前分支、是否浅克隆。
+
+    Args:
+        repo: 仓库 id（留空 = 当前仓库）
+    """
+    rid = repo or _require_repo()
+    return _fmt(git_data.repo_overview(_path(rid)))
+
+
+def t_git_log(limit: int = 30, author: str = "", keyword: str = "",
+              path: str = "", since: str = "", repo: str = "") -> str:
+    """查提交历史。可按作者 / 关键字 / 文件路径 / 时间过滤。
+
+    Args:
+        limit: 返回条数（1~200，默认 30）
+        author: 作者名过滤（git --author）
+        keyword: 提交信息关键字过滤（git --grep）
+        path: 只看某个文件的提交（自动追踪改名）
+        since: 时间下界，如 "6 months ago" / "2026-01-01"
+        repo: 仓库 id（留空 = 当前仓库）
+    """
+    rid = repo or _require_repo()
+    rows = git_data.git_log(_path(rid), limit=limit, author=author,
+                            keyword=keyword, path=path, since=since)
+    return _fmt([{
+        "sha": r["short"], "author": r["author"], "date": r["date"],
+        "subject": r["subject"],
+    } for r in rows])
+
+
+def t_commit_detail(sha: str, repo: str = "") -> str:
+    """看单个提交的详情：改了哪些文件、各增删多少行、完整提交信息。
+
+    Args:
+        sha: commit sha（短 sha 也行）
+        repo: 仓库 id（留空 = 当前仓库）
+    """
+    rid = repo or _require_repo()
+    d = git_data.commit_detail(_path(rid), sha)
+    return _fmt(d)
+
+
+def t_file_history(path: str, limit: int = 30, repo: str = "") -> str:
+    """看某个文件的演化史（含改名追踪）。
+
+    Args:
+        path: 文件路径（仓库相对路径）
+        limit: 返回条数（默认 30）
+        repo: 仓库 id（留空 = 当前仓库）
+    """
+    rid = repo or _require_repo()
+    rows = git_data.file_history(_path(rid), path, limit=limit)
+    return _fmt([{
+        "sha": r["short"], "author": r["author"], "date": r["date"],
+        "subject": r["subject"],
+    } for r in rows])
+
+
+def t_code_grep(pattern: str, glob: str = "", limit: int = 40, repo: str = "") -> str:
+    """在代码里按关键词/正则搜索（走 git 索引，只搜已跟踪文件）。
+
+    **用标识符搜，不要用自然语言描述。** 例如搜 "class ConversationLoop"
+    或 "def build_initial_messages"，比搜 "会话循环怎么构建" 命中率高得多。
+
+    Args:
+        pattern: 正则表达式（git grep 语法）
+        glob: 文件类型过滤，如 "*.py" / "*.ts"
+        limit: 命中行数上限（默认 40）
+        repo: 仓库 id（留空 = 当前仓库）
+    """
+    rid = repo or _require_repo()
+    rows = git_data.code_grep(_path(rid), pattern, glob=glob, limit=limit)
+    return _fmt([{"path": r["path"], "line": r["line"], "text": r["text"]} for r in rows])
+
+
+def t_code_read(path: str, start: int = 1, end: int = 0, repo: str = "") -> str:
+    """读文件的一段内容（默认 HEAD 版本）。
+
+    Args:
+        path: 文件路径（仓库相对路径）
+        start: 起始行（1-based）
+        end: 结束行（0 = 到文件尾）
+        repo: 仓库 id（留空 = 当前仓库）
+    """
+    rid = repo or _require_repo()
+    return _fmt(git_data.code_read(_path(rid), path, start=start, end=end))
+
+
+def t_file_symbols(path: str, repo: str = "") -> str:
+    """列一个文件里的符号（def / class / function / struct / interface 等）。
+
+    Args:
+        path: 文件路径（仓库相对路径）
+        repo: 仓库 id（留空 = 当前仓库）
+    """
+    rid = repo or _require_repo()
+    rows = git_data.file_symbols(_path(rid), path)
+    return _fmt([{"line": s["line"], "kind": s["kind"], "text": s["text"]} for s in rows])
+
+
+def t_git_authors(limit: int = 20, repo: str = "") -> str:
+    """贡献者统计：每人提交数 + 增删行数。
+
+    Args:
+        limit: 返回人数（默认 20）
+        repo: 仓库 id（留空 = 当前仓库）
+    """
+    rid = repo or _require_repo()
+    return _fmt(git_data.git_authors(_path(rid), limit=limit))
+
+
+def t_hotspots(limit: int = 20, since: str = "", repo: str = "") -> str:
+    """热点文件：改动最频繁的文件（churn 排行）。改动多 = 可能是核心或设计不稳。
+
+    Args:
+        limit: 返回文件数（默认 20）
+        since: 时间下界（如 "1 year ago"），大仓库建议加，否则慢
+        repo: 仓库 id（留空 = 当前仓库）
+    """
+    rid = repo or _require_repo()
+    rows = git_data.hotspots(_path(rid), limit=limit, since=since)
+    return _fmt([{
+        "path": r["path"], "changes": r["changes"],
+        "add": r["add"], "del": r["del"], "churn": r["add"] + r["del"],
+    } for r in rows])
+
+
+# ---------- 注册进内核工具表 ----------
+
+_TOOL_SPECS = [
+    ("list_repos", "列出所有可分析的 git 仓库。",
+     {"type": "object", "properties": {}, "required": []}, t_list_repos),
+    ("switch_repo", "切换当前分析的仓库。",
+     {"type": "object", "properties": {"repo": {"type": "string", "description": "仓库 id"}},
+      "required": ["repo"]}, t_switch_repo),
+    ("repo_overview", "看仓库概况：提交数、时间跨度、贡献者数、当前分支、是否浅克隆。",
+     {"type": "object", "properties": {"repo": {"type": "string", "description": "仓库 id（留空=当前）"}},
+      "required": []}, t_repo_overview),
+    ("git_log", "查提交历史。可按作者 / 关键字 / 文件路径 / 时间过滤。",
+     {"type": "object", "properties": {
+         "limit": {"type": "integer", "description": "返回条数（1~200，默认 30）"},
+         "author": {"type": "string", "description": "作者名过滤"},
+         "keyword": {"type": "string", "description": "提交信息关键字过滤"},
+         "path": {"type": "string", "description": "只看某文件的提交（追踪改名）"},
+         "since": {"type": "string", "description": "时间下界，如 '6 months ago'"},
+         "repo": {"type": "string", "description": "仓库 id（留空=当前）"}},
+      "required": []}, t_git_log),
+    ("commit_detail", "看单个提交的详情：改了哪些文件、各增删多少行。",
+     {"type": "object", "properties": {
+         "sha": {"type": "string", "description": "commit sha"},
+         "repo": {"type": "string", "description": "仓库 id（留空=当前）"}},
+      "required": ["sha"]}, t_commit_detail),
+    ("file_history", "看某个文件的演化史（含改名追踪）。",
+     {"type": "object", "properties": {
+         "path": {"type": "string", "description": "文件路径（仓库相对）"},
+         "limit": {"type": "integer", "description": "返回条数"},
+         "repo": {"type": "string", "description": "仓库 id（留空=当前）"}},
+      "required": ["path"]}, t_file_history),
+    ("code_grep", "在代码里按关键词/正则搜索（走 git 索引）。用标识符搜，不要用自然语言。",
+     {"type": "object", "properties": {
+         "pattern": {"type": "string", "description": "正则表达式"},
+         "glob": {"type": "string", "description": "文件类型过滤，如 '*.py'"},
+         "limit": {"type": "integer", "description": "命中行数上限"},
+         "repo": {"type": "string", "description": "仓库 id（留空=当前）"}},
+      "required": ["pattern"]}, t_code_grep),
+    ("code_read", "读文件的一段内容（默认 HEAD 版本）。",
+     {"type": "object", "properties": {
+         "path": {"type": "string", "description": "文件路径（仓库相对）"},
+         "start": {"type": "integer", "description": "起始行（1-based）"},
+         "end": {"type": "integer", "description": "结束行（0=到文件尾）"},
+         "repo": {"type": "string", "description": "仓库 id（留空=当前）"}},
+      "required": ["path"]}, t_code_read),
+    ("file_symbols", "列一个文件里的符号（def / class / function / struct 等）。",
+     {"type": "object", "properties": {
+         "path": {"type": "string", "description": "文件路径"},
+         "repo": {"type": "string", "description": "仓库 id（留空=当前）"}},
+      "required": ["path"]}, t_file_symbols),
+    ("git_authors", "贡献者统计：每人提交数 + 增删行数。",
+     {"type": "object", "properties": {
+         "limit": {"type": "integer", "description": "返回人数"},
+         "repo": {"type": "string", "description": "仓库 id（留空=当前）"}},
+      "required": []}, t_git_authors),
+    ("hotspots", "热点文件：改动最频繁的文件（churn 排行）。",
+     {"type": "object", "properties": {
+         "limit": {"type": "integer", "description": "返回文件数"},
+         "since": {"type": "string", "description": "时间下界（如 '1 year ago'）"},
+         "repo": {"type": "string", "description": "仓库 id（留空=当前）"}},
+      "required": []}, t_hotspots),
+]
+
+for _name, _desc, _params, _fn in _TOOL_SPECS:
+    register_external(_name, _desc, _params, _fn)
+
+GIT_TOOL_NAMES = [s[0] for s in _TOOL_SPECS]
