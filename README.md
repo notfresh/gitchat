@@ -49,6 +49,30 @@ gitchat/
 | git_authors | 贡献者统计 |
 | hotspots | 热点文件（churn） |
 
+## 分享 + 会话改名（2026-12-28）
+
+**会话改名/删除** —— 会话行右侧 ✎ / 🗑（桌面 hover 露出，触屏常驻）。
+后端复用 rag-on-book 的会话层，前端自己实现。
+
+**分享** —— 点回答右侧的分享图标 → 选择模式勾选要分享的轮次 → 出链接。
+
+| 接口 | 作用 |
+|---|---|
+| `POST /api/share` | 建快照 `{session_id, message_ids:[...]}` → `{token, url}` |
+| `GET /s/<token>` | 只读分享页（**免 token** —— 链接本身就是凭证） |
+| `DELETE /api/share/<token>` | 撤销（快照数据保留，只翻权限位） |
+
+快照语义（跟 rag-on-book 一致）：
+- 快照**独立存储** —— 原会话删了分享页照样能看。
+- token = sha256(前缀 + 会话id + 排序后的消息id) 前 20 位 → **幂等**，
+  同一批轮次重复分享返回同一个链接，不产生垃圾链接。
+- 撤销后再分享同一批 → **复活**原记录，不新建。
+- 只读：快照生成后没有写入口，分享页不能聊、不能编辑。
+
+**依赖方向**：gitchat → rag-on-book 的 `web.collect_share_snapshot`（挑轮次
+规则两边共用一份）、`share_page.render_page`（分享页骨架 + 配色）、
+`shares`（快照存储层）。快照库独立：`data/shares.db`。
+
 ## 停止 + 进度汇报
 
 内核（minimal-agent-v2）提供两个能力，gitchat 直接接上：
