@@ -99,11 +99,32 @@ button{cursor:pointer;background:none;border:none}
 .side-head{padding:10px 12px;border-bottom:1px solid var(--line-soft);display:flex;align-items:center;gap:8px}
 .side-head h3{margin:0;font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--fg-faint);font-weight:600}
 .side-list{flex:1;overflow-y:auto;padding:6px}
-.sess-item{padding:8px 10px;border-radius:var(--radius-sm);cursor:pointer;margin-bottom:2px;border:1px solid transparent}
+/* 会话行 —— 跟 rag-on-book 的 .sess-item 同一套：
+   左缘 2px 强调条表示选中，右侧 ✎/🗑 hover 才出现 */
+.sess-item{
+  padding:9px 10px 9px 12px; cursor:pointer; margin-bottom:2px;
+  display:flex; align-items:flex-start; gap:8px;
+  border-left:2px solid transparent; border-radius:0 var(--radius-sm) var(--radius-sm) 0;
+  transition:background .12s;
+}
 .sess-item:hover{background:var(--surface-2)}
-.sess-item.active{background:var(--accent-soft);border-color:var(--accent-line)}
-.sess-item .t{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sess-item.active{background:var(--accent-soft);border-left-color:var(--accent)}
+.sess-item .t{
+  flex:1;min-width:0;font-size:13px;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;
+}
+.sess-item.active .t{color:var(--accent)}
 .sess-item .m{font-size:11px;color:var(--fg-faint);margin-top:2px;display:flex;gap:8px}
+/* 行内操作按钮 —— 默认藏起来，hover 露出（跟 rag-on-book 一样） */
+.sess-item .ops{display:none;gap:2px;flex-shrink:0}
+.sess-item:hover .ops{display:flex}
+/* 触屏没有 hover —— 常驻显示，否则手机用户根本找不到改名入口 */
+@media (hover:none){.sess-item .ops{display:flex}}
+.sess-item .ops button{
+  background:transparent;border:0;color:var(--fg-faint);cursor:pointer;
+  padding:2px 4px;font-size:13px;border-radius:4px;line-height:1;
+}
+.sess-item .ops button:hover{color:var(--fg);background:var(--surface-3)}
 .empty-hint{padding:18px 12px;color:var(--fg-faint);font-size:12px;text-align:center}
 
 /* ---- 中栏 ---- */
@@ -111,13 +132,91 @@ button{cursor:pointer;background:none;border:none}
 /* 聊天区 —— 跟 rag-on-book 同一套节奏（padding 24 20 8，宽度上限 820） */
 .chat{flex:1;overflow-y:auto;padding:24px 20px 8px;display:flex;flex-direction:column;gap:16px}
 .msg{max-width:820px;width:100%;margin:0 auto}
-.msg.user{align-self:flex-end}
+/* .content 是气泡的包裹层 —— 勾选圈（.pick-dot）是它的兄弟节点，
+   挂在 .content 上点圈完全不触发，手机上用户就是去点圈的。 */
+.msg .content{display:flex;flex-direction:column;gap:0;min-width:0}
+.msg.user{align-self:flex-end;max-width:100%}
 .msg .bubble{
   padding:9px 13px; border-radius:var(--radius); white-space:pre-wrap; word-break:break-word;
   background:var(--surface); border:1px solid var(--line-soft);
 }
 .msg.user .bubble{background:var(--user);border-color:var(--user-line);color:var(--fg)}
 .msg .who{font-size:11px;color:var(--fg-faint);margin-bottom:5px;text-transform:uppercase;letter-spacing:.6px}
+/* 回答工具条 —— 跟 rag-on-book 的 .msg .acts 同一套：
+   29px 方按钮，默认淡，hover 提起注意力 */
+.msg .acts{display:flex;align-items:center;gap:2px;margin-top:9px}
+.msg .acts .act{
+  width:29px;height:29px;display:grid;place-items:center;padding:0;
+  border:0;border-radius:7px;background:transparent;color:var(--fg-faint);
+  cursor:pointer;transition:background .15s, color .15s;
+}
+.msg .acts .act svg{width:15px;height:15px;display:block}
+.msg .acts .act:hover{background:var(--surface-2);color:var(--fg)}
+.msg .acts .act:active{transform:scale(.94)}
+.msg .acts .act.ok{color:var(--accent)}
+.msg .acts .act.fail{color:var(--danger)}
+@media (hover:none){.msg .acts .act{color:var(--fg-dim)}}
+
+/* ---------- 分享：选择模式（跟 rag-on-book 同一套） ---------- */
+.pick-dot{
+  display:none;width:20px;height:20px;flex-shrink:0;align-self:flex-start;
+  margin-top:3px;border-radius:50%;border:1.5px solid var(--line);background:var(--surface);
+  place-items:center;transition:.15s;
+}
+.pick-dot::after{content:'✓';font-size:12px;font-weight:700;color:var(--accent-fg);opacity:0}
+body.picking .msg.pickable .pick-dot{display:grid}
+body.picking .msg.pickable{
+  cursor:pointer;-webkit-tap-highlight-color:transparent;
+  -webkit-user-select:none;user-select:none;
+}
+body.picking .msg.assistant.picked .pick-dot,
+body.picking .msg.user.picked .pick-dot{background:var(--accent);border-color:var(--accent)}
+body.picking .msg.assistant.picked .pick-dot::after,
+body.picking .msg.user.picked .pick-dot::after{opacity:1}
+body.picking .msg.assistant.picked .bubble,
+body.picking .msg.user.picked .bubble{
+  background:var(--accent-soft);border-color:var(--accent-line);
+}
+body.picking .msg .acts{display:none}
+
+/* 分享底部操作条 */
+.share-bar{
+  position:fixed;left:50%;transform:translateX(-50%);bottom:20px;z-index:60;
+  display:none;align-items:center;gap:10px;background:var(--surface-3);
+  border:1px solid var(--line);border-radius:12px;padding:9px 12px;
+  box-shadow:0 10px 30px rgba(0,0,0,.5);
+}
+body.picking .share-bar{display:flex}
+.share-bar .cnt{font-size:13px;color:var(--fg-dim);white-space:nowrap}
+.share-bar button{
+  border:0;border-radius:8px;padding:7px 13px;font-size:13px;
+  cursor:pointer;white-space:nowrap;
+}
+.share-bar .go{background:var(--accent);color:var(--accent-fg);font-weight:600}
+.share-bar .go:disabled{opacity:.4;cursor:default}
+.share-bar .cancel{background:var(--surface-2);color:var(--fg-dim)}
+@media (max-width:520px){
+  .share-bar{left:12px;right:12px;transform:none;justify-content:space-between}
+}
+
+/* 分享结果弹层 */
+.share-modal{
+  position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.55);
+  display:grid;place-items:center;padding:20px;
+}
+.sm-card{
+  background:var(--surface-3);border:1px solid var(--line);border-radius:14px;
+  padding:18px;width:min(460px,100%);box-shadow:0 20px 50px rgba(0,0,0,.6);
+}
+.sm-card .sm-t{font-size:14.5px;font-weight:600;margin-bottom:11px}
+.sm-url{
+  width:100%;background:var(--surface);border:1px solid var(--line);color:var(--fg-dim);
+  border-radius:8px;padding:9px 11px;font-size:12.5px;font-family:var(--mono);
+}
+.sm-ops{display:flex;gap:8px;justify-content:flex-end;margin-top:13px}
+.sm-ops button{border:0;border-radius:8px;padding:8px 15px;font-size:13px;cursor:pointer}
+.sm-ops .sm-copy{background:var(--accent);color:var(--accent-fg);font-weight:600}
+.sm-ops .sm-close{background:var(--surface-2);color:var(--fg-dim)}
 /* 进度卡 —— 跟 rag-on-book 的 .hit 卡片同一套（surface 底 + line-soft 边） */
 .prog-card{
   border:1px solid var(--line-soft);border-radius:var(--radius);padding:10px 12px;
@@ -481,10 +580,43 @@ async function loadSessions() {
     return;
   }
   box.innerHTML = SESSIONS.map(s => `
-    <div class="sess-item${s.id === SID ? ' active' : ''}" onclick="switchSession('${esc(s.id)}')">
-      <div class="t">${esc(s.title || '新对话')}</div>
-      <div class="m"><span>${s.msg_count || 0} 条</span>${s.book ? '<span>' + esc(s.book) + '</span>' : ''}</div>
+    <div class="sess-item${s.id === SID ? ' active' : ''}" data-sid="${esc(s.id)}" onclick="switchSession('${esc(s.id)}')">
+      <div class="t">
+        <div>${esc(s.title || '新对话')}</div>
+        <div class="m"><span>${s.msg_count || 0} 条</span>${s.book ? '<span>' + esc(s.book) + '</span>' : ''}</div>
+      </div>
+      <div class="ops">
+        <button onclick="renameInline(event,'${esc(s.id)}')" title="重命名" aria-label="重命名">✎</button>
+        <button onclick="delSession(event,'${esc(s.id)}')" title="删除" aria-label="删除">🗑</button>
+      </div>
     </div>`).join('');
+}
+
+// 会话改名 —— 跟 rag-on-book 的 renameInline 一致（prompt 改标题）
+async function renameInline(ev, sid) {
+  ev.stopPropagation();
+  const item = ev.target.closest('.sess-item');
+  const titleEl = item.querySelector('.t > div');
+  const old = titleEl.textContent;
+  const neu = prompt('新标题：', old);
+  if (neu === null || neu.trim() === '' || neu === old) return;
+  const t = neu.trim().slice(0, 80);
+  await api('api/sessions/' + sid + '/rename', {method: 'POST', body: {title: t}});
+  if (sid === SID) document.getElementById('sessTitle').textContent = t;
+  await loadSessions();
+}
+
+// 删除会话
+async function delSession(ev, sid) {
+  ev.stopPropagation();
+  if (!confirm('删除这个会话？')) return;
+  await api('api/session/' + sid, {method: 'DELETE'});
+  if (sid === SID) {
+    SID = null;
+    document.getElementById('msgs').innerHTML = '';
+    document.getElementById('sessTitle').textContent = '新对话';
+  }
+  await loadSessions();
 }
 
 async function newSession() {
@@ -512,9 +644,15 @@ async function switchSession(id) {
 
 function renderMsg(m) {
   const isUser = m.role === 'user';
-  return `<div class="msg ${isUser ? 'user' : ''}">
-    <div class="who">${isUser ? '我' : 'GitChat'}</div>
-    <div class="bubble">${md(m.content || '')}</div>${evidenceHtml(m.hits || [])}</div>`;
+  const raw = String(m.content || '');
+  return `<div class="msg ${isUser ? 'user' : 'assistant'}" data-raw="${esc(raw)}">
+    <div class="content">
+      <div class="who">${isUser ? '我' : 'GitChat'}</div>
+      <div class="bubble">${md(raw)}</div>
+      ${isUser ? '' : buildActions(raw)}
+      ${evidenceHtml(m.hits || [])}
+    </div>
+  </div>`;
 }
 
 // 证据卡片：默认只显示前 6 张，其余折叠成「展开 N 条」。
@@ -625,7 +763,9 @@ async function send() {
   btn.disabled = true;
   q.value = '';
   const box = document.getElementById('msgs');
-  box.insertAdjacentHTML('beforeend', `<div class="msg user"><div class="who">我</div><div class="bubble">${md(text)}</div></div>`);
+  box.insertAdjacentHTML('beforeend',
+    `<div class="msg user" data-raw="${esc(text)}"><div class="content">` +
+    `<div class="who">我</div><div class="bubble">${md(text)}</div></div></div>`);
   CURRENT_TASK = newTaskId();
   showProgress(CURRENT_TASK);
   box.scrollTop = box.scrollHeight;
@@ -640,19 +780,249 @@ async function send() {
     const stopped = stats.exit_reason === 'stopped_by_user';
     const ans = stopped ? '（已被你停止）' : (d.answer || '');
     box.insertAdjacentHTML('beforeend',
-      `<div class="msg"><div class="who">GitChat</div><div class="bubble">${md(ans)}</div>${ev}` +
-      `<div class="hint" style="max-width:820px;margin:6px 0 0"><span>${stats.tool_calls || 0} 次工具调用 · ${d.llm_ms || 0}ms</span></div></div>`);
+      `<div class="msg assistant" data-raw="${esc(ans)}"><div class="content">` +
+      `<div class="who">GitChat</div><div class="bubble">${md(ans)}</div>` +
+      `${buildActions(ans)}${ev}` +
+      `<div class="hint"><span>${stats.tool_calls || 0} 次工具调用 · ${d.llm_ms || 0}ms</span></div>` +
+      `</div></div>`);
     document.getElementById('sessTitle').textContent = text.slice(0, 24);
     await loadSessions();
   } catch (e) {
     clearProgress();
     box.insertAdjacentHTML('beforeend',
-      `<div class="msg"><div class="who">GitChat</div><div class="err">${esc(e.message)}</div></div>`);
+      `<div class="msg assistant"><div class="content"><div class="who">GitChat</div>` +
+      `<div class="err">${esc(e.message)}</div></div></div>`);
   } finally {
     btn.disabled = false;
     box.scrollTop = box.scrollHeight;
   }
 }
+
+// ===== 回答工具条（复制 / 分享）=====
+// 跟 rag-on-book 的 .msg .acts 同一套：29px 方按钮，SVG 图标。
+const ICON_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11.5" height="11.5" rx="2.6"/><path d="M5.6 15H5a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 5 3.5h8.5A1.5 1.5 0 0 1 15 5v.5"/></svg>';
+const ICON_OK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.6l4.6 4.5L19 7.4"/></svg>';
+const ICON_FAIL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7l10 10M17 7L7 17"/></svg>';
+const ICON_SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="17.6" cy="5.6" r="2.5"/><circle cx="6.4" cy="12" r="2.5"/><circle cx="17.6" cy="18.4" r="2.5"/><path d="M8.7 10.8l6.6-3.9M8.7 13.2l6.6 3.9"/></svg>';
+
+function buildActions(text) {
+  if (isTransient(text)) return '';
+  return `<div class="acts"><button class="act" type="button" data-act="copy" title="复制" aria-label="复制">${ICON_COPY}</button><button class="act" type="button" data-act="share" title="分享" aria-label="分享">${ICON_SHARE}</button></div>`;
+}
+
+// 占位/报错类消息不是"回答"，不该出现工具条
+function isTransient(t) { return /^(正在|⚠️|⏳|\(已被你停止\))/.test((t || '').trim()); }
+
+// 公网走的是 http:// —— 非安全上下文里 navigator.clipboard 是 undefined
+// （手机浏览器尤其如此），所以必须有 execCommand 兜底，否则按钮点了没反应。
+function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    return navigator.clipboard.writeText(text).then(() => true).catch(() => legacyCopy(text));
+  }
+  return Promise.resolve(legacyCopy(text));
+}
+
+function legacyCopy(text) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);   // iOS 必须显式 setSelectionRange
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (e) { return false; }
+}
+
+function doCopyBtn(btn, text) {
+  copyText(text).then(ok => {
+    clearTimeout(btn._reset);
+    btn.classList.toggle('ok', ok);
+    btn.classList.toggle('fail', !ok);
+    btn.innerHTML = ok ? ICON_OK : ICON_FAIL;
+    btn.title = ok ? '已复制' : '复制失败';
+    btn._reset = setTimeout(() => {
+      btn.classList.remove('ok', 'fail');
+      btn.innerHTML = ICON_COPY;
+      btn.title = '复制';
+    }, 1400);
+  });
+}
+
+// ===== 分享：手选几轮对话 =====
+// 跟 rag-on-book 同一套交互：点回答右侧的分享图标 → 进入选择模式 →
+// 勾选要分享的轮次 → 底部条点「分享」→ 出链接。
+let picking = false;
+
+// 把 DOM 里的消息和库里的消息按「角色 + 内容」对齐，拿到 message id。
+// 为什么不在渲染时就带 id：/api/ask 的返回体里没有消息 id，
+// 刚生成那条在库里有 id 但前端不知道；进选择模式时拉一次会话即可。
+function alignMessageIds(msgs) {
+  const nodes = Array.from(document.querySelectorAll('#msgs .msg'));
+  const used = new Set();
+  nodes.forEach(n => {
+    const role = n.classList.contains('user') ? 'user' : 'assistant';
+    const raw = n.dataset.raw || '';
+    const hit = msgs.find(m => !used.has(m.id) && m.role === role && String(m.content || '') === raw);
+    if (hit) { used.add(hit.id); n.dataset.mid = String(hit.id); }
+  });
+}
+
+function ensureShareBar() {
+  let bar = document.getElementById('shareBar');
+  if (bar) return bar;
+  bar = document.createElement('div');
+  bar.id = 'shareBar';
+  bar.className = 'share-bar';
+  bar.innerHTML = `<span class="cnt" id="shareCnt">已选 0 轮</span>
+    <span style="display:flex;gap:8px">
+      <button class="cancel" type="button" id="shareCancel">取消</button>
+      <button class="go" type="button" id="shareGo" disabled>分享</button>
+    </span>`;
+  document.body.appendChild(bar);
+  bar.querySelector('#shareCancel').onclick = exitPickMode;
+  bar.querySelector('#shareGo').onclick = submitShare;
+  return bar;
+}
+
+// 一轮 = 提问 + 回答。点提问或点回答都算选这一轮，统一归到 assistant 节点上。
+function turnOf(el) {
+  if (el.classList.contains('assistant')) return el;
+  const nx = el.nextElementSibling;
+  return (nx && nx.classList.contains('assistant')) ? nx : null;
+}
+function pairOf(turn) {
+  const pv = turn.previousElementSibling;
+  return (pv && pv.classList.contains('user')) ? pv : null;
+}
+
+function addPickDot(el) {
+  if (el.querySelector('.pick-dot')) return;
+  const dot = document.createElement('div');
+  dot.className = 'pick-dot';
+  el.insertBefore(dot, el.firstChild);
+}
+
+async function enterPickMode() {
+  if (!SID) { alert('先开始一段对话再分享'); return; }
+  try {
+    const d = await api('api/session/' + encodeURIComponent(SID));
+    alignMessageIds(d.messages || []);
+  } catch (e) { alert('读取会话失败：' + e.message); return; }
+
+  let n = 0;
+  document.querySelectorAll('#msgs .msg.assistant').forEach(el => {
+    if (!el.dataset.mid) return;             // 占位/报错消息不在库里，不能选
+    el.classList.add('pickable');
+    addPickDot(el);
+    const q = pairOf(el);
+    if (q) { q.classList.add('pickable'); addPickDot(q); }
+    n++;
+  });
+  if (!n) { alert('这段会话里还没有可分享的回答'); return; }
+  ensureShareBar();
+  picking = true;
+  document.body.classList.add('picking');
+  updateShareCnt();
+}
+
+function exitPickMode() {
+  picking = false;
+  document.body.classList.remove('picking');
+  document.querySelectorAll('#msgs .msg').forEach(el => {
+    el.classList.remove('pickable', 'picked');
+    const d = el.querySelector('.pick-dot');
+    if (d) d.remove();
+  });
+}
+
+// 点提问或点回答都作用在同一个 turn 上；提问和回答一起高亮
+function togglePick(el) {
+  const turn = turnOf(el);
+  if (!turn) return;
+  const on = !turn.classList.contains('picked');
+  turn.classList.toggle('picked', on);
+  const q = pairOf(turn);
+  if (q) q.classList.toggle('picked', on);
+  updateShareCnt();
+}
+
+function pickedIds() {
+  const ids = [];
+  document.querySelectorAll('#msgs .msg.assistant.picked').forEach(el => {
+    const q = pairOf(el);
+    if (q && q.dataset.mid) ids.push(+q.dataset.mid);
+    if (el.dataset.mid) ids.push(+el.dataset.mid);
+  });
+  return ids;
+}
+
+function updateShareCnt() {
+  const n = document.querySelectorAll('#msgs .msg.assistant.picked').length;
+  const cnt = document.getElementById('shareCnt');
+  const go = document.getElementById('shareGo');
+  if (cnt) cnt.textContent = '已选 ' + n + ' 轮';
+  if (go) go.disabled = (n === 0);
+}
+
+async function submitShare() {
+  const ids = pickedIds();
+  if (!ids.length) return;
+  const go = document.getElementById('shareGo');
+  if (go) { go.disabled = true; go.textContent = '生成中…'; }
+  try {
+    const d = await api('api/share', {
+      method: 'POST', body: {session_id: SID, message_ids: ids}
+    });
+    exitPickMode();
+    showShareResult(location.origin + BASE + 's/' + d.token, d.created);
+  } catch (e) {
+    alert('分享失败：' + e.message);
+  } finally {
+    if (go) { go.disabled = false; go.textContent = '分享'; }
+  }
+}
+
+function showShareResult(url, created) {
+  const el = document.createElement('div');
+  el.className = 'share-modal';
+  el.innerHTML = `<div class="sm-card">
+      <div class="sm-t">${created ? '分享链接已生成' : '这个选择之前分享过，还是同一个链接'}</div>
+      <input class="sm-url" readonly value="${esc(url)}">
+      <div class="sm-ops">
+        <button class="sm-copy" type="button">复制链接</button>
+        <button class="sm-close" type="button">关闭</button>
+      </div>
+    </div>`;
+  el.querySelector('.sm-close').onclick = () => el.remove();
+  el.onclick = e => { if (e.target === el) el.remove(); };
+  el.querySelector('.sm-copy').onclick = () => copyText(url).then(ok => {
+    const b = el.querySelector('.sm-copy');
+    b.textContent = ok ? '已复制' : '复制失败';
+    setTimeout(() => { b.textContent = '复制链接'; }, 1400);
+  });
+  document.body.appendChild(el);
+  const inp = el.querySelector('.sm-url');
+  inp.focus(); inp.select();
+}
+
+// 消息点击委托 —— 复制 / 分享 / 选择模式勾选
+document.addEventListener('click', e => {
+  const msg = e.target.closest('#msgs .msg');
+  if (!msg) return;
+  if (document.body.classList.contains('picking')) {
+    if (msg.classList.contains('pickable')) { e.preventDefault(); togglePick(msg); }
+    return;
+  }
+  const act = e.target.closest('.act');
+  if (!act) return;
+  e.preventDefault();
+  if (act.dataset.act === 'share') enterPickMode();
+  else doCopyBtn(act, msg.dataset.raw || '');
+});
 
 init();
 </script>

@@ -34,6 +34,8 @@ KERNEL_DIR = os.environ.get("KERNEL_DIR", "/path/to/minimal-agent-v2")
 # 会话库独立 —— 不跟 rag-on-book 抢同一个 sqlite 文件。
 # 必须在 import web 之前设好（web.py 读这个环境变量决定 DB_PATH）。
 os.environ.setdefault("RAGBOOK_DB_PATH", os.path.join(GIT_DIR, "data", "sessions.db"))
+# 分享快照库同样独立 —— 同理，不能跟 rag-on-book 抢 shares.db。
+os.environ.setdefault("RAGBOOK_SHARES_DB_PATH", os.path.join(GIT_DIR, "data", "shares.db"))
 os.makedirs(os.path.join(GIT_DIR, "data"), exist_ok=True)
 
 # 插入顺序：内核先、本仓最后 → 本仓模块优先（同名模块不遮蔽）
@@ -50,6 +52,9 @@ import git_tools                      # noqa: E402  # import 即注册 11 个 gi
 import repos as repos_mod            # noqa: E402
 import web as session_mod             # noqa: E402  # rag-on-book 的会话层（复用）
 import git_page                       # noqa: E402
+import git_share                      # noqa: E402  # git 证据的分享页渲染
+import share_page                     # noqa: E402  # rag-on-book 的分享页骨架（复用）
+import shares as shares_mod           # noqa: E402  # rag-on-book 的分享快照层（复用）
 
 from llm_client import LLMClient          # noqa: E402
 from conversation_loop import ConversationLoop  # noqa: E402
@@ -109,9 +114,15 @@ def _check_token() -> bool:
 
 @app.before_request
 def _guard():
-    """除静态页与健康检查外，全部要 token。"""
+    """除静态页与健康检查外，全部要 token。
+
+    **例外：/s/<token> 分享页免 token** —— 链接本身就是凭证，
+    要求对方再带 token 就没法分享了。
+    """
     path = request.path
     if path in ("/healthz", "/favicon.ico"):
+        return None
+    if path.startswith("/s/"):
         return None
     if path == "/" and request.args.get("token") == TOKEN:
         return None
@@ -219,6 +230,77 @@ def api_sessions_rename(sid):
     data = session_mod._parse_json_body()
     session_mod.rename_session(sid, data.get("title") or "")
     return jsonify({"ok": True})
+
+
+# ---------- 分享快照（只读副本，独立于原会话） ----------
+# 逻辑复用 rag-on-book 的会话层（session_mod.collect_share_snapshot）和
+# 快照层（shares_mod）—— 挑轮次 + 组 payload 的规则两边必须一致。
+# 只有两处随应用不同：仓库显示名、证据卡片形状。
+
+def _repo_label(repo_id: str) -> str:
+    """仓库 id → 仓库显示名。分享页要给人看，不是给程序看。"""
+    if not repo_id:
+        return ""
+    try:
+        return repos_mod.get_repo(repo_id).get("display") or repo_id
+    except Exception:
+        return repo_id
+
+
+@app.route("/api/share", methods=["POST"])
+def api_share_create():
+    """POST /api/share {session_id, message_ids:[...]} → {token, url}
+
+    快照在**创建时**就把内容和证据整段拷进快照库，
+    之后原会话删了、改了都不影响分享页。
+    """
+    data = session_mod._parse_json_body()
+    sid = (data.get("session_id") or "").strip()
+    ids = data.get("message_ids") or []
+    if not sid or not ids:
+        return jsonify({"error": "session_id 和 message_ids 必填"}), 400
+
+    try:
+        meta, payload = session_mod.collect_share_snapshot(
+            sid, ids, label_resolver=_repo_label, default_title="代码考古")
+    except session_mod.ShareError as e:
+        return jsonify({"error": e.message}), e.status
+
+    token, created = shares_mod.create_or_revive(
+        sid, meta["ids"], meta["title"], payload, meta["label"])
+    return jsonify({"ok": True, "token": token, "url": "/s/" + token, "created": created})
+
+
+@app.route("/s/<token>")
+def api_share_view(token):
+    """GET /s/<token> → 只读 HTML 页面。
+
+    **免 token**（见 _guard）—— 链接本身就是凭证。
+    """
+    sh = shares_mod.get(token)
+    if not sh:
+        return Response(
+            "<!doctype html><meta charset=utf-8><meta name=robots content=noindex>"
+            "<body style='background:#0b0d10;color:#9aa4b2;font:15px/1.7 sans-serif;"
+            "text-align:center;padding:80px 20px'>这份分享不存在，或已被作者撤销。</body>",
+            status=404, mimetype="text/html")
+    return Response(
+        share_page.render_page(
+            sh,
+            label=sh.get("book") or "",
+            hits_html_fn=git_share.hits_html,
+            page_title="代码考古分享",
+            extra_css=git_share.EV_CSS,
+            default_title="代码考古",
+        ),
+        mimetype="text/html")
+
+
+@app.route("/api/share/<token>", methods=["DELETE"])
+def api_share_delete(token):
+    """DELETE /api/share/<token> → 撤销（快照数据保留，只有权限位翻转）。"""
+    ok = shares_mod.revoke(token)
+    return jsonify({"ok": True}) if ok else (jsonify({"error": "分享不存在或已撤销"}), 404)
 
 
 def _system_prompt(repo_id: str) -> str:
