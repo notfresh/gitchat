@@ -26,8 +26,11 @@ gitchat/
   git_data.py     ← 唯一的 git 命令执行点（只读）
   git_tools.py    ← 11 个 agent 工具（register_external 注册）
   git_cache.py    ← 聚合统计缓存（键含 HEAD sha，拉代码自动失效）
+  git_share.py    ← 分享页的 git 证据渲染（commit/file/code 卡片）
   repos.py        ← 仓库白名单
   git_page.py     ← 独立前端页面
+  install.sh      ← 新机一键安装
+  requirements.txt
   repos/<id>/repo.json   ← 仓库登记表
 ```
 
@@ -103,6 +106,93 @@ gitchat/
   服务跑在公网，源码进公开仓后写死的 token 等于把钥匙挂在门口。
 - **被分析的仓库不进本仓** —— 本仓只登记"要分析哪个仓库"，不登记仓库内容。
 
+## 在新机器上装
+
+**一条命令**（脚本会拉三个仓、装依赖、冒烟测试）：
+
+```bash
+git clone https://github.com/notfresh/gitchat.git
+cd gitchat && ./install.sh              # 装到 ~/projects/
+PREFIX=/opt/apps ./install.sh           # 装到别处
+```
+
+装完按脚本打印的那几行 export 走就行。
+
+**手动装**（想看清楚每一步）：
+
+```bash
+# 1. 三个仓（gitchat 依赖另外两个）
+git clone https://github.com/notfresh/gitchat.git        ~/projects/gitchat
+git clone https://github.com/notfresh/mini-hermes-v2.git ~/projects/ragbook-kernel
+git clone https://github.com/notfresh/rag-on-book.git   ~/projects/rag-on-book
+
+# 2. 依赖 —— 只有两个
+cd ~/projects/gitchat
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+# 3. 配置
+export GITCHAT_TOKEN='你的访问token'            # 必填，代码里没有默认值
+export DEEPSEEK_API_KEY='你的DeepSeek key'       # 或写在 ~/.hermes/.env
+export GITCHAT_REPOS_ROOT='/你的仓库根目录'      # repo.json 用 ${GITCHAT_REPOS_ROOT} 引用
+export RAGBOOK_DIR=~/projects/rag-on-book
+export KERNEL_DIR=~/projects/ragbook-kernel
+
+# 4. 起
+.venv/bin/python3 server.py                       # 默认 :84，GITCHAT_PORT 改
+```
+
+浏览器打开 `http://127.0.0.1:84/?token=你的token`。
+
+### 要准备什么
+
+| 东西 | 说明 |
+|---|---|
+| Python 3.10+ | 用到 `X \| None` 类型语法 |
+| **三个仓** | gitchat + mini-hermes-v2（内核）+ rag-on-book（会话层） |
+| **flask + openai** | 就这两个依赖 —— 内核和会话层都是纯标准库 + 自己的模块 |
+| **DeepSeek API key** | 问问题要用。`DEEPSEEK_API_KEY` 环境变量，或 `~/.hermes/.env` |
+| **一个访问 token** | `GITCHAT_TOKEN` 自己定。源码公开，代码里不写死 |
+| **要被分析的 git 仓库** | 放哪都行，在 `repos/<id>/repo.json` 里登记路径 |
+
+**不需要** torch / milvus / embedding 模型 —— 那些是 rag-on-book 索引侧的东西，
+gitchat 只读 git 历史，用不上。
+
+### 跑成服务（开机自启）
+
+```ini
+# ~/.config/systemd/user/gitchat.service
+[Unit]
+Description=gitchat 代码考古后端（port 84）
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/gitchat
+Environment=KERNEL_DIR=%h/projects/ragbook-kernel
+Environment=RAGBOOK_DIR=%h/projects/rag-on-book
+Environment=GITCHAT_TOKEN=<你的token>
+Environment=GITCHAT_PROGRESS_THRESHOLD_S=5
+Environment=GITCHAT_REPOS_ROOT=<你的仓库根目录>
+ExecStart=%h/projects/gitchat/.venv/bin/python3 %h/projects/gitchat/server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload && systemctl --user enable --now gitchat.service
+```
+
+### 从局域网/公网访问
+
+Flask 自带的 server 只听 `127.0.0.1`。要给别人访问，用 nginx 反代
+（记得透传 `X-GitChat-Token`），或者直接改 `server.py` 里的 `app.run(host=...)`。
+
+**分享页 `/s/<token>` 是免 token 的** —— 链接本身就是凭证，给谁谁看。
+其他 `/api/*` 都要 token。
+
 ## 跑
 
 ```bash
@@ -110,7 +200,7 @@ gitchat/
 export GITCHAT_TOKEN='<你的 token>'
 
 # 2. 依赖
-python3 -m venv .venv && .venv/bin/pip install flask openai
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 # 3. 依赖的兄弟项目（会话层 + Agent 内核）
 #    gitchat → rag-on-book（会话层）+ minimal-agent-v2（内核）
