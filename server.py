@@ -12,7 +12,9 @@ server.py — gitchat 后端（端口 84）
 **本进程只注册 git 工具**（git_tools.py）—— 不 import ragbook_tools，
 所以发给模型的 tools 数组里天然只有 git 工具，不需要按会话切工具集。
 
-**token 鉴权**：所有 /api/* 都要带 token（默认 __TOKEN__）。
+**token 鉴权**：所有 /api/* 都要带 token。token 由环境变量 `GITCHAT_TOKEN`
+提供，**代码里没有默认值** —— 服务跑在公网，源码进公开仓后写死的 token
+等于把钥匙挂在门口。
 方式二选一：HTTP header `X-GitChat-Token` 或 query `?token=`。
 前端首次访问 /gitchat/?token=xxx 后存进 localStorage，之后走 header。
 """
@@ -26,8 +28,8 @@ import time
 
 # ---------- 路径 ----------
 GIT_DIR = os.path.dirname(os.path.abspath(__file__))
-RAGBOOK_DIR = os.environ.get("RAGBOOK_DIR", "__LOCAL_ROOT__/rag-on-book")
-KERNEL_DIR = os.environ.get("KERNEL_DIR", "__LOCAL_ROOT__/ragbook-agent")
+RAGBOOK_DIR = os.environ.get("RAGBOOK_DIR", "/path/to/rag-on-book")
+KERNEL_DIR = os.environ.get("KERNEL_DIR", "/path/to/minimal-agent-v2")
 
 # 会话库独立 —— 不跟 rag-on-book 抢同一个 sqlite 文件。
 # 必须在 import web 之前设好（web.py 读这个环境变量决定 DB_PATH）。
@@ -65,7 +67,7 @@ MAX_TURNS = int(os.environ.get("GITCHAT_MAX_TURNS", "14"))
 PROGRESS_THRESHOLD_S = float(os.environ.get("GITCHAT_PROGRESS_THRESHOLD_S", "5"))
 HISTORY_CAP = 40
 PORT = int(os.environ.get("GITCHAT_PORT", "84"))
-TOKEN = os.environ.get("GITCHAT_TOKEN", "__TOKEN__")
+TOKEN = os.environ.get("GITCHAT_TOKEN", "")
 
 app = Flask(__name__)
 

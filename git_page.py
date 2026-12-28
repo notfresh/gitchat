@@ -398,7 +398,7 @@ async function init() {
   } catch (e) {
     document.getElementById('msgs').innerHTML =
       '<div class="msg"><div class="err">加载仓库失败：' + esc(e.message) +
-      '<br>如果没带 token，请在地址后加 ?token=__TOKEN__</div></div>';
+      '<br>如果没带 token，请在地址后加 ?token=你的token</div></div>';
     return;
   }
   const sel = document.getElementById('repoSel');

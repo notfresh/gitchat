@@ -33,7 +33,7 @@ if GIT_DIR not in sys.path:
     sys.path.insert(0, GIT_DIR)
 
 # 内核（minimal-agent-v2 的 checkout）—— 提供 register_external
-KERNEL_DIR = os.environ.get("KERNEL_DIR", "__LOCAL_ROOT__/ragbook-agent")
+KERNEL_DIR = os.environ.get("KERNEL_DIR", "/path/to/minimal-agent-v2")
 if KERNEL_DIR not in sys.path:
     sys.path.insert(0, KERNEL_DIR)
 

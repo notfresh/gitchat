@@ -49,17 +49,70 @@ gitchat/
 | git_authors | 贡献者统计 |
 | hotspots | 热点文件（churn） |
 
+## 停止 + 进度汇报
+
+内核（minimal-agent-v2）提供两个能力，gitchat 直接接上：
+
+- **进度汇报** —— 任务超过 5 秒（`GITCHAT_PROGRESS_THRESHOLD_S` 可调）自动汇报
+  当前动作 / 轮次 / 工具调用数。由内核的**后台 ticker 线程**驱动 ——
+  检查点式汇报在一次长请求期间走不到，那样用户会干等 30 秒。
+- **主动停止** —— 前端点「停止」→ `/api/stop` → 内核在下一个检查点停下
+  （下一轮 / 下一个工具 / 退避等待）。协作式停止：已发出的网络请求收不回来，
+  但不会再发起新的。
+
+宿主接口：
+
+| 接口 | 作用 |
+|---|---|
+| `GET /api/progress` | 拉在跑任务的进度 |
+| `POST /api/stop` | 喊停一次运行（body: `{"task_id": "..."}`） |
+
+`task_id` 由**前端生成**并在 ask 请求里带过来 —— ask 是阻塞的，响应回来之前
+前端拿不到任何 id，就没法拉进度、也没法喊停。
+
 ## 安全边界
 
 - **模型不能传任意路径** —— git 工具只接受 `repos.py` 白名单里的 repo_id。
 - **只跑只读 git 命令** —— 没有 checkout / commit / push / reset。
 - **token 鉴权** —— 所有 /api/* 要 `X-GitChat-Token` header 或 `?token=`。
+  token **必须由环境变量 `GITCHAT_TOKEN` 提供**，代码里没有默认值 ——
+  服务跑在公网，源码进公开仓后写死的 token 等于把钥匙挂在门口。
+- **被分析的仓库不进本仓** —— 本仓只登记"要分析哪个仓库"，不登记仓库内容。
 
 ## 跑
 
 ```bash
-systemctl --user enable --now gitchat.service
-curl -H "X-GitChat-Token: __TOKEN__" http://127.0.0.1:84/healthz
+# 1. token 必须由环境变量提供（代码里没有默认值）
+export GITCHAT_TOKEN='<你的 token>'
+
+# 2. 依赖
+python3 -m venv .venv && .venv/bin/pip install flask openai
+
+# 3. 依赖的兄弟项目（会话层 + Agent 内核）
+#    gitchat → rag-on-book（会话层）+ minimal-agent-v2（内核）
+export RAGBOOK_DIR=/path/to/rag-on-book
+export KERNEL_DIR=/path/to/minimal-agent-v2
+
+# 4. 起服务
+.venv/bin/python3 server.py          # 默认 :84，端口用 GITCHAT_PORT 改
 ```
 
-公网：`http://__PUBLIC_IP__/gitchat/?token=__TOKEN__`
+```bash
+curl -H "X-GitChat-Token: $GITCHAT_TOKEN" http://127.0.0.1:84/healthz
+```
+
+## 注册要分析的仓库
+
+在 `repos/<id>/repo.json` 里登记。`path` 支持 `${ENV_VAR}` 引用
+（多机部署时仓库根目录不同）：
+
+```json
+{
+  "id": "hermes-agent-plus",
+  "path": "${GITCHAT_REPOS_ROOT}/hermes-agent-plus",
+  "display": "hermes-agent-plus",
+  "description": "一句话说明"
+}
+```
+
+被分析的仓库本身**不进本仓**。

@@ -7,9 +7,16 @@ repos.py — 仓库白名单（gitchat 唯一的数据源目录）
 
 repo.json 字段：
   id           目录名（同目录名）
-  path         仓库绝对路径
+  path         仓库路径。支持三种写法：
+                 1. 绝对路径（/data/repos/foo）
+                 2. 以 ~ 开头的路径（~/code/foo）
+                 3. 环境变量（${REPOS_ROOT}/foo）—— 多机部署时用这个：
+                    仓库根目录由部署方决定，被分析的仓库本身不用进版本库
   display      展示名
   description  一句话说明（会出现在前端下拉里）
+
+**path 指向的仓库不进版本库** —— 它是别人的代码。
+本仓只登记"我要分析哪个仓库"，不登记那个仓库的内容。
 """
 
 from __future__ import annotations
@@ -33,6 +40,17 @@ def list_repo_ids() -> list[str]:
     )
 
 
+def _resolve_path(raw: str) -> str:
+    """把 repo.json 里的 path 展开成实际路径。
+
+    支持 ${VAR} 引用环境变量（多机部署时仓库根目录不同）。
+    """
+    if not raw:
+        return raw
+    expanded = os.path.expandvars(os.path.expanduser(raw))
+    return os.path.abspath(expanded)
+
+
 def get_repo(repo_id: str) -> dict:
     """取一个仓库的登记信息。id 不在白名单 → RepoNotFound。"""
     if not repo_id or "/" in repo_id or ".." in repo_id:
@@ -43,6 +61,7 @@ def get_repo(repo_id: str) -> dict:
     with open(path, encoding="utf-8") as f:
         m = json.load(f)
     m["id"] = repo_id
+    m["path"] = _resolve_path(m.get("path", ""))
     return m
 
 
