@@ -1,0 +1,8 @@
+# 保持 shell 脚本的行尾是 LF —— CRLF 会让 bash 直接报
+# "set: pipefail\r: invalid option name" 而跑不起来。
+*.sh text eol=lf
+
+# Python / markdown 交给 git 自己判断，不强制转换（避免 Windows 上的
+# python 文件被改成一整行那种诡异 diff）。
+*.py    text
+*.md    text

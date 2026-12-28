@@ -17,7 +17,11 @@
 #   export GITCHAT_REPOS_ROOT=/你的仓库根目录
 #   .venv/bin/python3 server.py
 #
-set -euo pipefail
+# CRLF 会让 bash 报 "invalid option name"（Windows 上 checkout 出来的行尾）。
+# 必须在 set 之前跑 —— set 自己那行就带着 \r，一样会炸。
+sed -i 's/\r$//' "$0" 2>/dev/null || true
+
+set -eu
 
 PREFIX="${PREFIX:-$HOME/projects}"
 GITCHAT_REPO="${GITCHAT_REPO:-https://github.com/notfresh/gitchat.git}"
