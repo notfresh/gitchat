@@ -755,5 +755,7 @@ def _extract_evidence(messages: list[dict]) -> list[dict]:
 
 if __name__ == "__main__":
     session_mod.init_db()
-    print(f"gitchat: port={PORT} model={MODEL} tools={len(git_tools.GIT_TOOL_NAMES)}")
+    print(f"gitchat: port={PORT} model={MODEL} "
+          f"tools={len(git_tools.GIT_TOOL_NAMES)}+{len(web_search.WEB_TOOL_NAMES)}"
+          f"（git {len(git_tools.GIT_TOOL_NAMES)} / 联网 {len(web_search.WEB_TOOL_NAMES)}）")
     app.run(host="127.0.0.1", port=PORT, threaded=True)
