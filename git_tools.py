@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 
 # 本仓
 GIT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -42,9 +43,24 @@ from tool_runner import register_external  # noqa: E402  (V2 内核)
 import git_data                       # noqa: E402
 import repos as repos_mod             # noqa: E402
 
-# ---------- 当前数据源（仓库）状态 ----------
+# ---------- 当前数据源（仓库/分支）状态 ----------
 
-_CURRENT = {"repo": None, "branch": ""}
+# **thread-local，不是全局变量** —— Flask 是 threaded=True，两个用户同时提问
+# 会各跑各的请求线程。全局 dict 会互相覆盖仓库和分支：
+#   线程A set_current_repo("repoA") → 线程B set_current_repo("repoB")
+#   → 线程A 的工具读到了 repoB
+# 每个请求线程各有一份 → 天然隔离。
+# （2026-12-29 加分支选择时发现的竞态）
+_state = threading.local()
+
+
+def _current() -> dict:
+    """本线程的当前状态（repo / branch）。"""
+    st = getattr(_state, "d", None)
+    if st is None:
+        st = {"repo": None, "branch": ""}
+        _state.d = st
+    return st
 
 
 def set_current_repo(repo_id: str | None) -> None:
@@ -55,15 +71,30 @@ def set_current_repo(repo_id: str | None) -> None:
     """
     if repo_id is not None:
         repos_mod.get_repo(repo_id)      # 校验在白名单里
-        if repo_id != _CURRENT["repo"]:
-            _CURRENT["branch"] = ""       # 换仓 → 分支重置
-    _CURRENT["repo"] = repo_id
+        st = _current()
+        if repo_id != st["repo"]:
+            st["branch"] = ""       # 换仓 → 分支重置
+    _current()["repo"] = repo_id
+
+
+def set_current_branch(branch: str) -> None:
+    """设当前线程的分析分支（宿主在 /api/ask 时按会话设置）。
+
+    空串 = 跟仓库 HEAD 走。
+    """
+    _current()["branch"] = branch or ""
+
+
+def get_current_branch() -> str:
+    """当前线程的分析分支。"""
+    return _current().get("branch", "")
 
 
 def _require_repo() -> str:
-    if not _CURRENT["repo"]:
+    st = _current()
+    if not st["repo"]:
         raise RuntimeError("当前没有选定的仓库 —— 先调 switch_repo")
-    return _CURRENT["repo"]
+    return st["repo"]
 
 
 def _path(repo_id: str) -> str:
@@ -77,7 +108,8 @@ def _ref(repo_id: str, explicit: str = "") -> str:
     """
     if explicit:
         return explicit
-    return _CURRENT.get("branch", "") if repo_id == _CURRENT["repo"] else ""
+    st = _current()
+    return st.get("branch", "") if repo_id == st["repo"] else ""
 
 
 def _fmt(obj, max_items: int = 20) -> str:
@@ -111,7 +143,7 @@ def t_switch_repo(repo: str) -> str:
         repo: 仓库 id（先用 list_repos 看有哪些）
     """
     m = repos_mod.get_repo(repo)          # 不在白名单 → RepoNotFound
-    _CURRENT["repo"] = repo
+    set_current_repo(repo)
     return _fmt({
         "switched": repo,
         "display": m.get("display", repo),
@@ -308,7 +340,7 @@ def t_checkout(branch: str, repo: str = "") -> str:
 
     result = git_data.ensure_analysis_worktree(path, wt_path, branch=branch)
     # 记下当前分支 —— 后续 git_log / code_grep / code_read 不带 ref 时以它为准
-    _CURRENT["branch"] = branch
+    set_current_branch(branch)
     result["repo"] = rid
     result["note"] = ("worktree 隔离模式：被分析的仓库未被修改，"
                        "主仓库的分支和文件改动不受影响。")

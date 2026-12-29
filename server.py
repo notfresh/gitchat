@@ -196,24 +196,39 @@ def api_repo_info():
 
     聚合统计走缓存 —— 实测无缓存时 hermes-agent-plus 要 48s
     （hotspots 22.8s + authors 25s），缓存后毫秒级。
-    缓存键含 HEAD sha —— 拉了新代码自动失效。
+    缓存键含 **HEAD sha + ref** —— 拉了新代码自动失效；
+    切到别的分支时，别的分支有自己的一份缓存（不用重算 48 秒）。
+
+    ?repo=<id>   要看哪个仓库
+    ?ref=<分支>  看哪个分支的历史（留空 = 跟 HEAD 走）
+    ?refresh=1   强制重算（清掉这个仓库这份 ref 的缓存）
     """
     repo_id = request.args.get("repo") or ""
+    ref = (request.args.get("ref") or "").strip()
+    refresh = request.args.get("refresh") in ("1", "true", "yes")
     try:
         path = repos_mod.repo_path(repo_id)
     except repos_mod.RepoNotFound:
         return jsonify({"error": f"仓库不在白名单里: {repo_id}"}), 400
 
+    # 手动刷新 → 先把这份 ref 的缓存清掉，再重算
+    if refresh:
+        git_cache.clear(repo_id, path, ref=ref)
+
     ov = git_cache.cached_aggregate(repo_id, path, "overview",
-                                     lambda: git_data.repo_overview(path))
-    hot = git_cache.cached_aggregate(repo_id, path, "hotspots",
-                                     lambda: {"items": git_data.hotspots(path, limit=12)})
-    aut = git_cache.cached_aggregate(repo_id, path, "authors",
-                                     lambda: {"items": git_data.git_authors(path, limit=12)})
+                                     lambda: git_data.repo_overview(path, ref=ref),
+                                     ref=ref)
+    # 热点 + 贡献者**合一次 git log --numstat**算出来 —— 原本各扫一遍，
+    # 同一份数据扫两次（main 分支要 112 秒，合一次省一半）。
+    def _compute_changes():
+        hot, aut, trunc = git_data.scan_changes(path, ref=ref)
+        return {"items": hot[:12], "authors": aut[:12], "truncated": trunc}
+    chg = git_cache.cached_aggregate(repo_id, path, "changes", _compute_changes, ref=ref)
 
     head_parts = ov.get("head") or []
     return jsonify({
         "id": repo_id,
+        "ref": ref,
         "head_short": head_parts[1] if len(head_parts) > 1 else "",
         "commit_count": ov.get("commit_count", 0),
         "first_commit_date": ov.get("first_commit_date", ""),
@@ -222,10 +237,67 @@ def api_repo_info():
         "current_branch": ov.get("current_branch", ""),
         "shallow": ov.get("shallow", False),
         "shallow_note": ov.get("shallow_note", ""),
-        "hotspots": hot.get("items", []),
-        "authors": aut.get("items", []),
+        "hotspots": chg.get("items", []),
+        "authors": chg.get("authors", []),
+        # 历史太长，热点/贡献者只统计了最近一段
+        "truncated": bool(chg.get("truncated")),
         "cached": bool(ov.get("cached")),
     })
+
+
+@app.route("/api/branches")
+def api_branches():
+    """分支名列表（右栏下拉框用）。
+
+    ?repo=<id>   仓库（留空 = 第一个）
+    ?q=<关键词>  搜索（子串匹配）
+    ?all=1       连 upstream/* 一起列（默认不列 —— hermes-agent-plus
+                  有 3616 个 upstream 分支，全列出来没法用；
+                  本地 + origin 只有 19 个）
+
+    结果走缓存（缓存键含 HEAD sha —— 拉了新代码分支列表会更新）。
+    """
+    repo_id = request.args.get("repo") or ""
+    q = (request.args.get("q") or "").strip()
+    include_up = request.args.get("all") in ("1", "true", "yes")
+    try:
+        path = repos_mod.repo_path(repo_id)
+    except repos_mod.RepoNotFound:
+        return jsonify({"error": f"仓库不在白名单里: {repo_id}"}), 400
+
+    # 搜索结果不缓存（每次 query 都不同，缓存没意义）
+    if q:
+        names = git_data.list_branch_names(path, query=q, include_upstream=include_up)
+        return jsonify({"repo": repo_id, "query": q, "branches": names, "count": len(names)})
+
+    def _compute():
+        return {"branches": git_data.list_branch_names(path, include_upstream=include_up)}
+
+    cached = git_cache.cached_aggregate(repo_id, path, "branchlist", _compute)
+    names = cached.get("branches", [])
+    return jsonify({"repo": repo_id, "query": "", "branches": names,
+                    "count": len(names), "cached": bool(cached.get("cached"))})
+
+
+@app.route("/api/cache", methods=["POST", "DELETE"])
+def api_cache_clear():
+    """清缓存（手动刷新用）。
+
+    body: {"repo": "<id>", "ref": "<分支>"}  —— ref 留空 = 清这个仓库所有 ref
+    body 全空 → 清全部缓存。
+    """
+    data = request.get_json(silent=True) or {}
+    repo_id = (data.get("repo") or "").strip()
+    ref = (data.get("ref") or "").strip()
+    if repo_id:
+        try:
+            path = repos_mod.repo_path(repo_id)
+        except repos_mod.RepoNotFound:
+            return jsonify({"error": f"仓库不在白名单里: {repo_id}"}), 400
+        n = git_cache.clear(repo_id, path, ref=ref)
+    else:
+        n = git_cache.clear()
+    return jsonify({"cleared": n, "repo": repo_id, "ref": ref})
 
 
 @app.route("/api/sessions")
@@ -272,7 +344,48 @@ def api_session(sid):
         "messages": msgs,
         "user_id": owner,
         "owner_label": users_mod.owner_label(owner, users_mod.list_users()),
+        "branch": session_mod.get_session_branch(sid),
     })
+
+
+@app.route("/api/sessions/<sid>/branch", methods=["GET", "POST"])
+def api_session_branch(sid):
+    """会话当前分析的分支。
+
+    GET  → 返回 {"branch": "<分支>"}
+    POST → {"branch": "<分支>"} 设成新的（空串 = 跟 HEAD 走）
+
+    权限跟其他会话操作一致：本人或 admin。
+    """
+    user = users_mod.effective_user()
+    if not user:
+        return jsonify({"error": "请先登录"}), 401
+    owner = session_mod.get_session_owner(sid)
+    if owner is None:
+        return jsonify({"error": "会话不存在"}), 404
+    if not users_mod.can_see_session(user, owner):
+        return jsonify({"error": "没有权限改这个会话"}), 403
+
+    if request.method == "GET":
+        return jsonify({"session_id": sid,
+                        "branch": session_mod.get_session_branch(sid)})
+
+    data = session_mod._parse_json_body()
+    branch = (data.get("branch") or "").strip()
+    # 分支必须真的存在 —— 别存个查不到的名字进来
+    if branch:
+        repo_id = data.get("repo") or ""
+        try:
+            path = repos_mod.repo_path(repo_id)
+        except repos_mod.RepoNotFound:
+            return jsonify({"error": f"仓库不在白名单里: {repo_id}"}), 400
+        if branch not in set(git_data.list_branch_names(path, query=branch,
+                                                         include_upstream=True,
+                                                         limit=2000)):
+            return jsonify({"error": f"分支不存在: {branch}"}), 400
+    if not session_mod.set_session_branch(sid, branch):
+        return jsonify({"error": "会话不存在"}), 404
+    return jsonify({"ok": True, "session_id": sid, "branch": branch})
 
 
 @app.route("/api/sessions/<sid>/rename", methods=["POST"])
@@ -415,7 +528,8 @@ def api_share_delete(token):
     return jsonify({"ok": True}) if ok else (jsonify({"error": "分享不存在或已撤销"}), 404)
 
 
-def _system_prompt(repo_id: str, web_enabled: bool = False) -> str:
+def _system_prompt(repo_id: str, web_enabled: bool = False,
+                   branch: str = "") -> str:
     try:
         m = repos_mod.get_repo(repo_id)
         display = m.get("display", repo_id)
@@ -435,9 +549,14 @@ def _system_prompt(repo_id: str, web_enabled: bool = False) -> str:
    联网搜到的内容跟仓库里的 git 证据是**两种来源**，要分开说清楚。
    仓库里能查到的优先用 git 工具查 —— git 证据比网页二手信息可靠。
 """
+    # 当前分析分支 —— 右栏下拉框选的。告诉模型"你现在看的是哪个分支"，
+    # 免得它按 ref=""（HEAD）理解，跑偏到别的分支上。
+    branch_note = ""
+    if branch:
+        branch_note = f"\n当前分析分支：**{branch}**（用户选定的 —— 不带 ref 的查询以它为准；要看别的分支才传 ref 参数）"
     return f"""你是「{display}」的代码考古搭子，用 git 历史回答「这个项目是怎么变成今天这样的」。
 
-当前分析的仓库：{display}{('（' + desc + '）') if desc else ''}
+当前分析的仓库：{display}{('（' + desc + '）') if desc else ''}{branch_note}
 
 可用工具：
 - repo_overview：仓库概况（提交数 / 时间跨度 / 贡献者数 / 是否浅克隆）
@@ -580,6 +699,15 @@ def api_ask():
     sid = session_mod.get_or_create_session(sid_in, book=repo_id, user_id=user["id"])
     git_tools.set_current_repo(repo_id)
 
+    # 当前分析的分支 —— 来自会话（右栏下拉框选的）。
+    # 优先级：本次请求显式传的 branch > 会话里存的 branch > 空（跟 HEAD 走）。
+    branch = (data.get("branch") or "").strip()
+    if branch:
+        session_mod.set_session_branch(sid, branch)
+    else:
+        branch = session_mod.get_session_branch(sid)
+    git_tools.set_current_branch(branch)
+
     # 联网搜索开关 —— 前端勾选框传 web_search:true/false。
     # **本次请求生效**，不影响别的会话、别的用户。
     web_enabled = bool(data.get("web_search"))
@@ -616,7 +744,8 @@ def api_ask():
         )
         result = loop.run(
             query,
-            system_prompt=_system_prompt(repo_id, web_enabled=web_enabled),
+            system_prompt=_system_prompt(repo_id, web_enabled=web_enabled,
+                                         branch=branch),
             initial_messages=history,
         )
     except Exception as e:
@@ -629,7 +758,8 @@ def api_ask():
 
     # 撞了轮数上限 → 补一次"只总结、不再查"的调用（不动内核，宿主侧兜底）。
     if result.get("exit_reason") in ("max_turns_reached", "budget_exhausted"):
-        sys_prompt = _system_prompt(repo_id, web_enabled=web_enabled)
+        sys_prompt = _system_prompt(repo_id, web_enabled=web_enabled,
+                                    branch=branch)
         forced = _finalize_without_tools(_llm(), result.get("messages") or [], sys_prompt)
         if forced and not forced.startswith("（内核撞了"):
             answer = forced

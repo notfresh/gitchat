@@ -22,7 +22,10 @@ from __future__ import annotations
 import os
 import subprocess
 
-# 单次 git 命令超时（秒）。大仓全量 numstat 约 25s，留足余量。
+# 单次 git 命令超时（秒）。
+# 60 秒对大仓库的历史统计不够 —— `git log --numstat` 在 main 分支
+# （8.3 万个提交）要 112 秒。统计类的调用自己传 timeout=180；
+# 默认保持 60（普通查询够快）。
 GIT_TIMEOUT = 60
 
 
@@ -62,17 +65,23 @@ def is_shallow(repo_path: str) -> bool:
     return os.path.exists(os.path.join(repo_path, ".git", "shallow"))
 
 
-def repo_overview(repo_path: str) -> dict:
-    """仓库概况：提交数 / 时间跨度 / 贡献者数 / HEAD / 浅克隆标记。"""
-    head = _run(repo_path, ["log", "-1", "--format=%H|%h|%an|%ae|%as|%s"]).strip()
-    count = int(_run(repo_path, ["rev-list", "--count", "HEAD"]).strip() or 0)
+def repo_overview(repo_path: str, ref: str = "") -> dict:
+    """仓库概况：提交数 / 时间跨度 / 贡献者数 / HEAD / 浅克隆标记。
+
+    ref 非空 → 统计**那个分支**的历史（不看当前 HEAD）。
+    """
+    target = ref or "HEAD"
+    head = _run(repo_path, ["log", "-1", "--format=%H|%h|%an|%ae|%as|%s", target]).strip()
+    count = int(_run(repo_path, ["rev-list", "--count", target]).strip() or 0)
 
     # 最早一条提交：`git log --reverse -1` 组合不可靠（--reverse 与 -1 互斥，
     # 实测返回的是最新一条）—— 直接取全量日期的最后一行。
-    dates = _run(repo_path, ["log", "--format=%as"]).strip().split("\n")
+    dates = _run(repo_path, ["log", "--format=%as", target]).strip().split("\n")
     first = dates[-1] if dates else ""
 
-    authors = len(_lines(_run(repo_path, ["shortlog", "-sn", "--all", "HEAD"])))
+    # shortlog 只认单个 ref —— 指定 ref 时不能带 --all（会把所有分支混进来）
+    sl_args = ["shortlog", "-sn"] + ([] if ref else ["--all"]) + [target]
+    authors = len(_lines(_run(repo_path, sl_args)))
     branches = _run(repo_path, ["branch", "--format=%(refname:short)"]).strip()
     shallow = is_shallow(repo_path)
     return {
@@ -82,7 +91,8 @@ def repo_overview(repo_path: str) -> dict:
         "last_commit_date": head.split("|")[4] if head else "",
         "author_count": authors,
         "branch_count": len(_lines(branches)),
-        "current_branch": _run(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"]).strip(),
+        # 指定了 ref 就报 ref —— 右栏显示的是"正在分析的分支"
+        "current_branch": ref or _run(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"]).strip(),
         "shallow": shallow,
         "shallow_note": (
             "浅克隆 —— 历史有边界，更早的提交拿不到"
@@ -121,7 +131,11 @@ def git_log(
         # 所以带 ref 时只按路径过滤，不追改名。
         if not ref:
             args.append("--follow")
-        args.append(f"--={path}")
+        # **分隔符是 `--`（两个横线），后面跟路径**。
+        # 之前写成 `--={path}` —— git 会当成一个长选项，直接报
+        # "fatal: unrecognized argument: --=hermes_cli"，按路径查历史全废。
+        args.append("--")
+        args.append(path)
     if since:
         args.append(f"--since={since}")
 
@@ -280,9 +294,95 @@ def list_files(repo_path: str, prefix: str = "", limit: int = 300) -> list[str]:
 
 # ---------- 聚合统计 ----------
 
-def git_authors(repo_path: str, limit: int = 20) -> list[dict]:
-    """贡献者统计：提交数 + 增删行数。"""
-    raw = _run(repo_path, ["log", "--numstat", "--format=@@@%an"])
+# **numstat 扫描上限**（2026-12-29）。
+# `git log --numstat` 要逐个 diff 算增删行 —— 成本跟历史长度成正比：
+#   hermes-agent-plus 的 main 分支 83212 个提交 → 112 秒
+#   （HEAD 所在分支 1.5 万个提交 → 23 秒）
+# 60 秒的 git 超时会直接超时失败，所以**只扫最近 N 个提交**。
+# 20000 个提交 ≈ 15 秒，够算热点文件和贡献者排行了。
+SCAN_LIMIT = 20000
+
+
+def scan_changes(repo_path: str, ref: str = "", scan_limit: int = SCAN_LIMIT
+                 ) -> tuple[list[dict], list[dict], bool]:
+    """一次 git log --numstat，同时算出「热点文件」和「贡献者」。
+
+    **为什么要合在一起**：两个统计原本各跑一次 `git log --numstat` ——
+    同一份数据扫两遍，冷缓存 30 秒。合一次省一半。
+
+    返回 (hotspots, authors, truncated)：
+    - hotspots：改动次数 + 增删行（churn）最多的文件
+    - authors：提交数 + 增删行最多的贡献者
+    - truncated：True = 历史比 scan_limit 还长，只统计了最近一段
+    """
+    target = ref or "HEAD"
+    # 先数一下这个 ref 有多少提交 —— 超过扫描上限就要标 truncated
+    total = int(_run(repo_path, ["rev-list", "--count", target],
+                     timeout=60).strip() or 0)
+    truncated = total > scan_limit
+    raw = _run(repo_path, ["log", "--numstat", "--format=@@@%an",
+                           f"--max-count={scan_limit}", target], timeout=180)
+
+    files: dict[str, dict] = {}
+    authors: dict[str, dict] = {}
+    cur = None
+    for ln in raw.split("\n"):
+        if ln.startswith("@@@"):
+            cur = ln[3:].strip() or "(unknown)"
+            a = authors.setdefault(cur, {"author": cur, "commits": 0,
+                                          "add": 0, "del": 0})
+            a["commits"] += 1
+            continue
+        if not ln or cur is None:
+            continue
+        parts = ln.split("\t")
+        if len(parts) != 3:
+            continue
+        add, dele, path = parts
+        # 改名会给出 "old => new" 或 "dir/{old => new}" —— 取新名字
+        if "=>" in path:
+            path = path.split("=>")[-1].strip().rstrip("}").split("/")[-1]
+        f = files.setdefault(path, {"path": path, "changes": 0,
+                                    "add": 0, "del": 0, "churn": 0})
+        f["changes"] += 1
+        if add != "-":
+            try:
+                f["add"] += int(add)
+            except ValueError:
+                pass
+        if dele != "-":
+            try:
+                f["del"] += int(dele)
+            except ValueError:
+                pass
+        a = authors[cur]
+        if add != "-":
+            try:
+                a["add"] += int(add)
+            except ValueError:
+                pass
+        if dele != "-":
+            try:
+                a["del"] += int(dele)
+            except ValueError:
+                pass
+
+    for f in files.values():
+        f["churn"] = f["add"] + f["del"]
+
+    hot = sorted(files.values(), key=lambda x: x["churn"], reverse=True)
+    aut = sorted(authors.values(), key=lambda x: x["commits"], reverse=True)
+    return hot, aut, truncated
+
+
+def git_authors(repo_path: str, limit: int = 20, ref: str = "") -> list[dict]:
+    """贡献者统计：提交数 + 增删行数。
+
+    ref 非空 → 只统计那个分支上的提交。
+    """
+    target = ref or "HEAD"
+    raw = _run(repo_path, ["log", "--numstat", "--format=@@@%an",
+                           f"--max-count={SCAN_LIMIT}", target], timeout=180)
     stats: dict[str, dict] = {}
     cur = None
     for ln in raw.split("\n"):
@@ -305,24 +405,40 @@ def git_authors(repo_path: str, limit: int = 20) -> list[dict]:
     return out[:limit]
 
 
-def hotspots(repo_path: str, limit: int = 20, since: str = "") -> list[dict]:
-    """热点文件：改动次数 + 增删行（churn）。"""
+def hotspots(repo_path: str, limit: int = 20, since: str = "", ref: str = "") -> list[dict]:
+    """热点文件：改动次数 + 增删行（churn）。
+
+    ref 非空 → 只看那个分支上的改动。
+    """
+    target = ref or "HEAD"
     args = ["log", "--numstat", "--format="]
     if since:
         args.append(f"--since={since}")
-    raw = _run(repo_path, args, timeout=120)
+    else:
+        # 没给 since 就限扫描量 —— 见 SCAN_LIMIT 的说明
+        args.append(f"--max-count={SCAN_LIMIT}")
+    args.append(target)
+    raw = _run(repo_path, args, timeout=180)
     agg: dict[str, dict] = {}
     for ln in _lines(raw):
         parts = ln.split("\t")
         if len(parts) != 3:
             continue
         add, dele, path = parts
+        if "=>" in path:
+            path = path.split("=>")[-1].strip().rstrip("}").split("/")[-1]
         e = agg.setdefault(path, {"path": path, "changes": 0, "add": 0, "del": 0})
         e["changes"] += 1
         if add != "-":
-            e["add"] += int(add)
+            try:
+                e["add"] += int(add)
+            except ValueError:
+                pass
         if dele != "-":
-            e["del"] += int(dele)
+            try:
+                e["del"] += int(dele)
+            except ValueError:
+                pass
     out = sorted(agg.values(), key=lambda e: e["add"] + e["del"], reverse=True)
     return out[:limit]
 
@@ -353,6 +469,35 @@ def list_branches(repo_path: str, limit: int = 60) -> list[dict]:
             "track": track or "",
             "in_use": name in occupied,
         })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def list_branch_names(repo_path: str, query: str = "",
+                       include_upstream: bool = False,
+                       limit: int = 500) -> list[str]:
+    """分支名列表（纯名字，给下拉框用）。
+
+    **为什么单独一个函数**：list_branches 返回完整 dict（620KB / 3628 个分支），
+    下拉框只要名字（145KB）。而且默认**排除 upstream/*** ——
+    hermes-agent-plus 有 3616 个 upstream/* 分支，全列出来没法用；
+    本地 + origin 只有 19 个。
+
+    query 非空 → **子串**匹配（搜索框用，前缀匹配太严）。
+    include_upstream=True → 才带上 upstream/*（搜到才显示）。
+    """
+    raw = _run(repo_path, ["branch", "-a", "--format=%(refname:short)"])
+    q = query.lower()
+    out = []
+    for name in _lines(raw):
+        if not name or name.endswith("/HEAD"):
+            continue
+        if name.startswith("upstream/") and not include_upstream:
+            continue
+        if q and q not in name.lower():
+            continue
+        out.append(name)
         if len(out) >= limit:
             break
     return out

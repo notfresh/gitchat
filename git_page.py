@@ -436,6 +436,46 @@ textarea#q::placeholder{color:var(--fg-faint)}
   border-radius:50%;animation:spin .8s linear infinite;vertical-align:-1px}
 @keyframes spin{to{transform:rotate(360deg)}}
 .err{color:var(--danger);font-size:12px;padding:8px 0}
+
+/* ---- 分支选择（右栏） ---- */
+/* 三个控件排一行：下拉框 + 刷新按钮 + 缓存状态。窄了会换行。 */
+.branch-bar{display:flex;align-items:center;gap:6px;margin-bottom:8px}
+.branch-bar select{
+  flex:1;min-width:0;
+  background:var(--surface-2);color:var(--fg);border:1px solid var(--line);
+  border-radius:var(--radius-sm);padding:6px 8px;font-size:12px;font-family:var(--mono);
+  cursor:pointer;appearance:none;
+  background-image:linear-gradient(45deg,transparent 50%,var(--fg-dim) 50%),
+                   linear-gradient(135deg,var(--fg-dim) 50%,transparent 50%);
+  background-position:calc(100% - 13px) 12px, calc(100% - 9px) 12px;
+  background-size:4px 4px,4px 4px;background-repeat:no-repeat;
+  padding-right:24px;
+}
+.branch-bar select:focus{outline:none;border-color:var(--accent)}
+.branch-bar select:disabled{opacity:.5;cursor:not-allowed}
+.branch-bar select option{background:var(--surface-2);color:var(--fg)}
+/* 刷新按钮 —— 图标旋转表示正在重算 */
+.icon-btn{
+  flex-shrink:0;width:28px;height:28px;padding:0;
+  display:inline-flex;align-items:center;justify-content:center;
+  background:var(--surface-2);color:var(--fg-dim);
+  border:1px solid var(--line);border-radius:var(--radius-sm);
+  cursor:pointer;font-size:13px;line-height:1;
+}
+.icon-btn:hover{color:var(--accent);border-color:var(--accent-line)}
+.icon-btn:disabled{opacity:.5;cursor:not-allowed}
+.icon-btn.spinning i{display:inline-block;animation:spin .8s linear infinite}
+/* 缓存状态 —— 告诉用户"这份数据是缓存的 / 刚重算的" */
+.cache-note{font-size:11px;color:var(--fg-faint);display:flex;align-items:center;gap:5px}
+.cache-note .dot-c{width:6px;height:6px;border-radius:50%;background:var(--accent);flex-shrink:0}
+.cache-note.fresh .dot-c{background:var(--fg-faint)}
+/* 分支搜索框 —— 隐藏的输入框，输入时浮在下拉框上方 */
+.branch-search{
+  width:100%;margin-bottom:6px;
+  background:var(--surface-2);color:var(--fg);border:1px solid var(--accent-line);
+  border-radius:var(--radius-sm);padding:6px 8px;font-size:12px;font-family:var(--mono);
+}
+.branch-search:focus{outline:none}
 code{font-family:var(--mono);background:var(--surface-2);padding:1px 4px;border-radius:4px;font-size:.92em}
 pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px;
   overflow-x:auto;font-family:var(--mono);font-size:12px;margin:8px 0}
@@ -844,28 +884,118 @@ async function onRepoChange(id) {
   localStorage.setItem('gitchat_repo', id);
   const m = REPOS.find(r => r.id === id) || {};
   document.getElementById('repoMeta').textContent = m.description || '';
+  CUR_BRANCH = '';      // 换仓 → 分支重来（分支是跟着仓库走的）
+  BRANCHES = [];
   await loadRepoInfo(id);
   await loadSessions();
+}
+
+// ---- 分支选择（右栏） ----
+// 当前选中的分支（会话级，后端存着 —— 换会话会带回来）
+let CUR_BRANCH = '';
+let BRANCHES = [];
+
+// 拉分支列表。q 非空 → 搜索（子串匹配，含 upstream/*）。
+async function loadBranches(repo, q) {
+  const url = BASE + 'api/branches?repo=' + encodeURIComponent(repo)
+            + (q ? '&q=' + encodeURIComponent(q) : '');
+  const r = await fetch(url, {headers: {'X-GitChat-Token': TOKEN}});
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+  return d.branches || [];
+}
+
+// 换分支：存到会话 → 重载右栏（统计按新分支重算）
+async function setBranch(branch) {
+  CUR_BRANCH = branch || '';
+  if (SID) {
+    try {
+      await fetch(BASE + 'api/sessions/' + encodeURIComponent(SID) + '/branch', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-GitChat-Token': TOKEN},
+        body: JSON.stringify({branch: CUR_BRANCH, repo: REPO})
+      });
+    } catch (e) { /* 存不进去不阻塞显示 */ }
+  }
+  await loadRepoInfo(REPO);
+}
+
+// 手动刷新：清掉这个仓库这份 ref 的缓存 → 重算
+async function refreshRepoInfo() {
+  const btn = document.getElementById('btnRefresh');
+  if (btn) { btn.disabled = true; btn.classList.add('spinning'); }
+  try {
+    await fetch(BASE + 'api/cache', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-GitChat-Token': TOKEN},
+      body: JSON.stringify({repo: REPO, ref: CUR_BRANCH})
+    });
+  } catch (e) { /* 清缓存失败也照样重算 */ }
+  await loadRepoInfo(REPO);
+  if (btn) { btn.disabled = false; btn.classList.remove('spinning'); }
+}
+
+// 分支下拉框 + 刷新按钮
+function branchBarHtml(current) {
+  const opts = BRANCHES.map(b =>
+    `<option value="${esc(b)}"${b === current ? ' selected' : ''}>${esc(b)}</option>`
+  ).join('');
+  return `<div class="branch-bar">
+    <select id="branchSel" onchange="setBranch(this.value)" title="选择要分析的分支">
+      ${opts || '<option value="">（加载中…）</option>'}
+    </select>
+    <button class="icon-btn" id="btnRefresh" onclick="refreshRepoInfo()" title="清缓存并重新统计" aria-label="刷新">
+      <i>⟳</i>
+    </button>
+  </div>`;
 }
 
 async function loadRepoInfo(id) {
   const box = document.getElementById('sideRightBody');
   box.innerHTML = '<div class="empty-hint"><span class="spinner"></span> 读取仓库…</div>';
   try {
-    const r = await fetch(BASE + 'api/repo-info?repo=' + encodeURIComponent(id), {
-      headers: {'X-GitChat-Token': TOKEN}
-    });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+    // 分支列表和统计并行拉 —— 两个都要等，不如一起
+    const [infoR, brR] = await Promise.all([
+      fetch(BASE + 'api/repo-info?repo=' + encodeURIComponent(id)
+            + (CUR_BRANCH ? '&ref=' + encodeURIComponent(CUR_BRANCH) : ''), {
+        headers: {'X-GitChat-Token': TOKEN}
+      }),
+      loadBranches(id, '').catch(() => [])
+    ]);
+    const d = await infoR.json();
+    if (!infoR.ok) throw new Error(d.error || 'HTTP ' + infoR.status);
+    BRANCHES = brR;
+
+    // 还没选分支 → 用仓库 HEAD 所在分支兜底（原来是"跟 HEAD 走"的语义，
+    // 现在变成一个明确的分支名，用户看得见、也存得住）。
+    // 注意：**不要**在这里 reload —— 当前这份统计就是 HEAD 的，等价。
+    if (!CUR_BRANCH && d.current_branch) {
+      CUR_BRANCH = d.current_branch;
+      if (SID) {
+        try {
+          await fetch(BASE + 'api/sessions/' + encodeURIComponent(SID) + '/branch', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', 'X-GitChat-Token': TOKEN},
+            body: JSON.stringify({branch: CUR_BRANCH, repo: REPO})
+          });
+        } catch (e) { /* 忽略 */ }
+      }
+    }
+
     let h = '';
     if (d.shallow) {
       h += `<div class="warn">浅克隆仓库 —— 历史有边界，${esc(d.first_commit_date || '')} 之前的提交看不到。</div>`;
     }
+    // 分支选择器（放在最上面 —— 这是控制下面所有统计的开关）
+    h += '<div class="card"><h4>分析分支</h4>';
+    h += branchBarHtml(CUR_BRANCH);
+    h += `<div class="cache-note${d.cached ? '' : ' fresh'}" id="cacheNote">
+            <span class="dot-c"></span>${d.cached ? '缓存数据（点 ⟳ 重算）' : '刚刚重新统计'}</div>`;
+    h += '</div>';
     h += '<div class="card"><h4>概况</h4>';
     h += kv('提交数', d.commit_count);
     h += kv('时间跨度', (d.first_commit_date || '?') + ' → ' + (d.last_commit_date || '?'));
     h += kv('贡献者', d.author_count);
-    h += kv('当前分支', d.current_branch);
     h += kv('HEAD', d.head_short || '');
     h += '</div>';
     if ((d.hotspots || []).length) {
@@ -953,7 +1083,10 @@ async function newSession() {
     SID = d.session_id;
     document.getElementById('msgsInner').innerHTML = '';
     document.getElementById('sessTitle').textContent = '新对话';
+    // 新会话 → 分支从头选（loadRepoInfo 会兜底成仓库 HEAD 分支）
+    CUR_BRANCH = '';
     await loadSessions();
+    if (REPO) await loadRepoInfo(REPO);
   } catch (e) { alert(e.message); }
 }
 
@@ -966,7 +1099,10 @@ async function switchSession(id) {
     inner.innerHTML = (d.messages || []).map(m => renderMsg(m)).join('');
     const box = document.getElementById('msgs');
     box.scrollTop = box.scrollHeight;
+    // 换会话 → 换分支（分支是会话级的）
+    CUR_BRANCH = d.branch || '';
     await loadSessions();
+    if (REPO) await loadRepoInfo(REPO);
     closeSidebar();   // 手机上选完会话要把抽屉收起来，否则挡住对话
   } catch (e) { alert(e.message); }
 }
@@ -1105,6 +1241,8 @@ async function send() {
       query: text, session_id: SID, repo: REPO, task_id: CURRENT_TASK,
       // 联网搜索开关 —— 本次请求生效
       web_search: document.getElementById('webSearch').checked,
+      // 当前分析分支（右栏选的）—— 本次请求生效
+      branch: CUR_BRANCH,
     }});
     SID = d.session_id;
     const ev = evidenceHtml(d.evidence || []);

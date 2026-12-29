@@ -32,22 +32,41 @@ CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 CACHE_PATH = os.path.join(CACHE_DIR, "git_cache.db")
 
 _lock = threading.Lock()
-_conn: sqlite3.Connection | None = None
+
+# **连接必须是 thread-local**（2026-12-29 修）。
+# sqlite3.connect() 建出来的连接绑定创建它的线程 —— 别的线程用它会抛
+#   ProgrammingError: SQLite objects created in a thread can only be used
+#   in that same thread
+# Flask 是 threaded=True，请求全在 worker 线程里跑 → 主线程建的那条连接
+# 在 worker 里**每条 SQL 都抛异常**。
+# 之前 get() 把异常吞掉返回 None → 缓存永远不命中 → 每次请求都重算 25 秒。
+# 表现：命令行/新进程 5 毫秒命中，线上服务 25 秒 —— 差别就在"常驻进程 + 多线程"。
+_local = threading.local()
 
 
 def _db() -> sqlite3.Connection:
-    global _conn
-    if _conn is None:
+    """本线程的 sqlite 连接（每个 worker 线程各一条）。"""
+    conn = getattr(_local, "conn", None)
+    if conn is None:
         os.makedirs(CACHE_DIR, exist_ok=True)
-        _conn = sqlite3.connect(CACHE_PATH, timeout=10)
-        _conn.execute("PRAGMA journal_mode=WAL")
-        _conn.execute("""CREATE TABLE IF NOT EXISTS cache (
+        conn = sqlite3.connect(CACHE_PATH, timeout=10)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("""CREATE TABLE IF NOT EXISTS cache (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL,
             created_at REAL NOT NULL
         )""")
-        _conn.commit()
-    return _conn
+        # repo_id / ref 单独存两列 —— 键是 sha256，认不出仓库，
+        # 想「只清某个仓库的缓存」时得靠这两列（手动刷新用）。
+        for col, ddl in (("repo_id", "TEXT"),
+                         ("ref", "TEXT DEFAULT ''")):
+            try:
+                conn.execute(f"ALTER TABLE cache ADD COLUMN {col} {ddl}")
+            except sqlite3.OperationalError:
+                pass   # 列已存在
+        conn.commit()
+        _local.conn = conn
+    return conn
 
 
 def _head_sha(repo_path: str) -> str:
@@ -61,61 +80,112 @@ def _head_sha(repo_path: str) -> str:
         return ""
 
 
-def _key(repo_id: str, repo_path: str, kind: str) -> str:
+def _key(repo_id: str, repo_path: str, kind: str, ref: str = "") -> str:
+    """缓存键 = repo_id + ref + HEAD sha + kind。
+
+    **ref 进键的理由**（2026-12-29）：右栏要能切分支看不同分支的统计。
+    原来键里只有 HEAD sha —— 一旦切分支，sha 变了 → 缓存全失效 →
+    右栏又等 48 秒。加上 ref 之后，**每个分支各有一份稳定的缓存**。
+
+    sha 仍然留在键里：同一个分支上拉了新代码 → sha 变 → 自动失效重算。
+
+    ref 传空串 = 跟 HEAD 走（老行为）。
+    """
     sha = _head_sha(repo_path)
-    raw = f"{repo_id}|{sha}|{kind}"
+    raw = f"{repo_id}|{ref}|{sha}|{kind}"
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def get(repo_id: str, repo_path: str, kind: str) -> dict | None:
-    """读缓存。没有返回 None。"""
+def get(repo_id: str, repo_path: str, kind: str, ref: str = "") -> dict | None:
+    """读缓存。没有返回 None。
+
+    **异常不吞** —— 之前 `except Exception: return None` 把 sqlite 的
+    "objects created in a thread can only be used in that same thread"
+    悄悄吃掉了，缓存永远不命中，日志里一个字都没有，
+    线上表现为"每次都慢 25 秒"，排查花了好几小时。
+    缓存读失败要看得见 —— 打印一次（同一错误只打一次，别刷屏）。
+    """
     try:
         row = _db().execute("SELECT value FROM cache WHERE key=?",
-                            (_key(repo_id, repo_path, kind),)).fetchone()
+                            (_key(repo_id, repo_path, kind, ref),)).fetchone()
         if not row:
             return None
         return json.loads(row[0])
-    except Exception:
+    except Exception as e:
+        _warn_once(f"缓存读取失败（{type(e).__name__}: {e}）")
         return None
 
 
-def put(repo_id: str, repo_path: str, kind: str, value: dict) -> None:
-    """写缓存。失败不影响主流程（缓存是加速器，不是必需品）。"""
+_WARNED: set[str] = set()
+
+
+def _warn_once(msg: str) -> None:
+    """同一条错误只打印一次 —— 别把日志刷爆。"""
+    if msg in _WARNED:
+        return
+    _WARNED.add(msg)
+    print(f"[git_cache] {msg}", flush=True)
+
+
+def put(repo_id: str, repo_path: str, kind: str, value: dict,
+        ref: str = "") -> None:
+    """写缓存。失败不影响主流程（缓存是加速器，不是必需品），但要看得见。"""
     try:
         with _lock:
             db = _db()
-            db.execute("INSERT OR REPLACE INTO cache(key, value, created_at) VALUES(?,?,?)",
-                       (_key(repo_id, repo_path, kind),
-                        json.dumps(value, ensure_ascii=False),
-                        __import__("time").time()))
+            db.execute(
+                "INSERT OR REPLACE INTO cache(key, value, created_at, repo_id, ref) "
+                "VALUES(?,?,?,?,?)",
+                (_key(repo_id, repo_path, kind, ref),
+                 json.dumps(value, ensure_ascii=False),
+                 __import__("time").time(),
+                 repo_id, ref))
             db.commit()
-    except Exception:
-        pass
+    except Exception as e:
+        _warn_once(f"缓存写入失败（{type(e).__name__}: {e}）")
 
 
-def cached_aggregate(repo_id: str, repo_path: str, kind: str, compute_fn) -> dict:
+def cached_aggregate(repo_id: str, repo_path: str, kind: str, compute_fn,
+                     ref: str = "") -> dict:
     """聚合统计的统一入口：先查缓存，miss 就算再存。
 
     compute_fn 是一个无参可调用，返回要缓存的 dict。
+    ref：统计对应的分支/commit，进缓存键。
     """
-    hit = get(repo_id, repo_path, kind)
+    hit = get(repo_id, repo_path, kind, ref)
     if hit is not None:
         hit = dict(hit)
         hit["cached"] = True
         return hit
     value = compute_fn()
-    put(repo_id, repo_path, kind, value)
+    put(repo_id, repo_path, kind, value, ref)
     out = dict(value)
     out["cached"] = False
     return out
 
 
-def clear() -> int:
-    """清空缓存（HEAD 变了但想强制重算时用）。"""
+def clear(repo_id: str = "", repo_path: str = "", kind: str = "",
+          ref: str = "") -> int:
+    """清缓存（手动刷新用）。
+
+    repo_id 给了 → 只清那个仓库的（其他仓库的缓存不受影响）。
+    全空 → 清空全部。
+
+    缓存表存了 repo_id / ref 两列，就是为了能按仓库精确删 ——
+    键是 sha256，认不出 repo_id。
+    """
     try:
         db = _db()
-        n = db.execute("SELECT COUNT(*) FROM cache").fetchone()[0]
-        db.execute("DELETE FROM cache")
+        if repo_id:
+            n = db.execute(
+                "SELECT COUNT(*) FROM cache WHERE repo_id=? AND (?='' OR ref=?)",
+                (repo_id, ref, ref)).fetchone()[0]
+            db.execute(
+                "DELETE FROM cache WHERE repo_id=? AND (?='' OR ref=?)",
+                (repo_id, ref, ref))
+        else:
+            n = db.execute("SELECT COUNT(*) FROM cache").fetchone()[0]
+            db.execute("DELETE FROM cache")
         db.commit()
         return n
     except Exception:
