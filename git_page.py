@@ -602,8 +602,24 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
 
 <script>
 const BASE = location.pathname.endsWith('/') ? location.pathname : location.pathname.replace(/[^/]*$/, '');
-const TOKEN = localStorage.getItem('gitchat_token') || new URLSearchParams(location.search).get('token') || '';
+// **必须是 let 不是 const** —— 退出登录要能把它清掉。
+// token 通道优先级高于 cookie（后端 effective_user 先看 token），
+// 所以只要还在发 token，点多少次「退出登录」都还是 admin。
+let TOKEN = localStorage.getItem('gitchat_token') || new URLSearchParams(location.search).get('token') || '';
 if (TOKEN) localStorage.setItem('gitchat_token', TOKEN);
+
+// 从地址栏抹掉 ?token= —— 免得刷新又把它读回来
+if (new URLSearchParams(location.search).get('token')) {
+  const u = new URL(location.href);
+  u.searchParams.delete('token');
+  history.replaceState(null, '', u.pathname + u.search + u.hash);
+}
+
+// 退出登录：token 通道 + cookie 登录态一起清
+function clearToken() {
+  TOKEN = '';
+  localStorage.removeItem('gitchat_token');
+}
 
 let REPOS = [], REPO = null, SID = null, SESSIONS = [];
 // 当前登录用户 + 是否 admin（启动时从 /api/me 拿）
@@ -668,6 +684,10 @@ async function doLogin(e) {
 }
 
 async function doLogout() {
+  // **先清 token 再打后端** —— token 通道优先级高于 cookie，
+  // 不清的话后端永远当你是 admin，注销等于没点。
+  clearToken();
+  // 不用再带 token 头 —— 带上反而会被当成 admin 通道
   await fetch(BASE + 'api/logout', {method: 'POST'});
   location.reload();
 }
