@@ -155,9 +155,12 @@ button{cursor:pointer;background:none;border:none}
   transition:border-color .15s, color .15s;
 }
 .menu-btn:hover{border-color:var(--accent-line);color:var(--accent)}
-.brand{font-weight:650; letter-spacing:.3px; display:flex; align-items:center; gap:7px}
-.brand .dot{width:8px;height:8px;border-radius:50%;background:var(--accent)}
-.brand .sub{font-size:11px;color:var(--fg-faint);font-weight:400}
+.brand{font-weight:650; letter-spacing:.3px; display:flex; align-items:center; gap:7px;
+  white-space:nowrap; flex-shrink:0}
+.brand .dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex-shrink:0}
+/* .sub 必须 nowrap —— flex 子项默认 min-width:auto，但中文可以在 20px 宽里
+   一字一行地换行（实测「代码考古」竖着排了 4 行，撑高 topbar 70px）。 */
+.brand .sub{font-size:11px;color:var(--fg-faint);font-weight:400;white-space:nowrap}
 .repo-select{
   background:var(--surface-2); border:1px solid var(--line); border-radius:var(--radius-sm);
   padding:5px 9px; min-width:200px; max-width:340px; font-family:inherit; font-size:13px;
@@ -217,13 +220,18 @@ button{cursor:pointer;background:none;border:none}
 
 /* ---- 中栏 ---- */
 .main{display:flex;flex-direction:column;overflow:hidden}
-/* 聊天区 —— 跟 rag-on-book 同一套节奏（padding 24 20 8，宽度上限 820） */
+/* 聊天区 —— 跟 rag-on-book 的 .thread 同一套：宽度上限 820 加在**容器**上，
+   不是每条消息上（rag-on-book: .thread{max-width:820px;margin:0 auto}）。
+   加在消息上的话，用户消息 align-self:flex-end 会顶到容器右边、
+   助手消息 margin:0 auto 居中 → 两者左边缘错开（实测 1920 视口差 260px）。
+   上限加在容器上，所有消息共用一条左边缘，必然对齐。 */
 .chat{flex:1;overflow-y:auto;padding:24px 20px 8px;display:flex;flex-direction:column;gap:16px}
-.msg{max-width:820px;width:100%;margin:0 auto}
+.chat-inner{max-width:820px;width:100%;margin:0 auto;display:flex;
+  flex-direction:column;gap:16px;min-width:0}
+.msg{width:100%;min-width:0}
 /* .content 是气泡的包裹层 —— 勾选圈（.pick-dot）是它的兄弟节点，
    挂在 .content 上点圈完全不触发，手机上用户就是去点圈的。 */
 .msg .content{display:flex;flex-direction:column;gap:0;min-width:0}
-.msg.user{align-self:flex-end;max-width:100%}
 .msg .bubble{
   padding:9px 13px; border-radius:var(--radius); white-space:pre-wrap; word-break:break-word;
   background:var(--surface); border:1px solid var(--line-soft);
@@ -569,7 +577,9 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
   </div>
 
   <div class="main">
-    <div class="chat" id="msgs"></div>
+    <!-- .chat 是滚动容器（高度/overflow），.chat-inner 是宽度上限 820 的内容层。
+         上限加在内层 —— 所有消息共用一条左边缘，标签自然对齐。 -->
+    <div class="chat" id="msgs"><div class="chat-inner" id="msgsInner"></div></div>
     <div class="composer">
       <div class="input-wrap">
         <div class="input-row">
@@ -810,7 +820,7 @@ async function init() {
   try {
     REPOS = await api('api/repos');
   } catch (e) {
-    document.getElementById('msgs').innerHTML =
+    document.getElementById('msgsInner').innerHTML =
       '<div class="msg"><div class="err">加载仓库失败：' + esc(e.message) +
       '<br>如果没带 token，请在地址后加 ?token=你的token</div></div>';
     return;
@@ -931,7 +941,7 @@ async function delSession(ev, sid) {
   await api('api/session/' + sid, {method: 'DELETE'});
   if (sid === SID) {
     SID = null;
-    document.getElementById('msgs').innerHTML = '';
+    document.getElementById('msgsInner').innerHTML = '';
     document.getElementById('sessTitle').textContent = '新对话';
   }
   await loadSessions();
@@ -941,7 +951,7 @@ async function newSession() {
   try {
     const d = await api('api/sessions', {method: 'POST', body: {repo: REPO}});
     SID = d.session_id;
-    document.getElementById('msgs').innerHTML = '';
+    document.getElementById('msgsInner').innerHTML = '';
     document.getElementById('sessTitle').textContent = '新对话';
     await loadSessions();
   } catch (e) { alert(e.message); }
@@ -952,8 +962,9 @@ async function switchSession(id) {
     const d = await api('api/session/' + id);
     SID = id;
     document.getElementById('sessTitle').textContent = d.title || '新对话';
+    const inner = document.getElementById('msgsInner');
+    inner.innerHTML = (d.messages || []).map(m => renderMsg(m)).join('');
     const box = document.getElementById('msgs');
-    box.innerHTML = (d.messages || []).map(m => renderMsg(m)).join('');
     box.scrollTop = box.scrollHeight;
     await loadSessions();
     closeSidebar();   // 手机上选完会话要把抽屉收起来，否则挡住对话
@@ -1015,8 +1026,8 @@ function newTaskId() {
 }
 
 function showProgress(taskId) {
-  const box = document.getElementById('msgs');
-  box.insertAdjacentHTML('beforeend',
+  const inner = document.getElementById('msgsInner');
+  inner.insertAdjacentHTML('beforeend',
     `<div class="msg" id="progressBox">
        <div class="who">GitChat</div>
        <div class="prog-card">
@@ -1030,6 +1041,7 @@ function showProgress(taskId) {
          <button class="btn stop-btn" onclick="stopRun()">停止</button>
        </div>
      </div>`);
+  const box = document.getElementById('msgs');
   box.scrollTop = box.scrollHeight;
   PROGRESS_TIMER = setInterval(() => pollProgress(taskId), 1500);
 }
@@ -1080,8 +1092,9 @@ async function send() {
   const btn = document.getElementById('btn');
   btn.disabled = true;
   q.value = '';
+  const inner = document.getElementById('msgsInner');
   const box = document.getElementById('msgs');
-  box.insertAdjacentHTML('beforeend',
+  inner.insertAdjacentHTML('beforeend',
     `<div class="msg user" data-raw="${esc(text)}"><div class="content">` +
     `<div class="who">我</div><div class="bubble">${md(text)}</div></div></div>`);
   CURRENT_TASK = newTaskId();
@@ -1099,7 +1112,7 @@ async function send() {
     clearProgress();
     const stopped = stats.exit_reason === 'stopped_by_user';
     const ans = stopped ? '（已被你停止）' : (d.answer || '');
-    box.insertAdjacentHTML('beforeend',
+    inner.insertAdjacentHTML('beforeend',
       `<div class="msg assistant" data-raw="${esc(ans)}"><div class="content">` +
       `<div class="who">GitChat</div><div class="bubble">${md(ans)}</div>` +
       `${buildActions(ans)}${ev}` +
@@ -1109,7 +1122,7 @@ async function send() {
     await loadSessions();
   } catch (e) {
     clearProgress();
-    box.insertAdjacentHTML('beforeend',
+    inner.insertAdjacentHTML('beforeend',
       `<div class="msg assistant"><div class="content"><div class="who">GitChat</div>` +
       `<div class="err">${esc(e.message)}</div></div></div>`);
   } finally {
