@@ -76,8 +76,14 @@ KERNEL_DIR="$PREFIX/ragbook-kernel" \
 GITCHAT_TOKEN="${GITCHAT_TOKEN:-smoke-test-token}" \
 .venv/bin/python3 -c "
 import server
-print('    ✓ 导入成功，工具数:', len(server.git_tools.GIT_TOOL_NAMES))
-" 2>&1 | tail -3
+git = len(server.git_tools.GIT_TOOL_NAMES)
+web = len(server.web_search.WEB_TOOL_NAMES)
+print('    ✓ 导入成功，工具数:', git + web, '（git', git, '+ 联网', web, '）')
+# 联网搜索工具必须真的注册进内核工具表（不然勾选框是摆设）
+assert 'web_search' in server._build_tools(True).names(), 'web_search 没进工具表'
+assert 'web_search' not in server._build_tools(False).names(), '关闭时不该有 web_search'
+print('    ✓ 联网搜索开关生效（开=有 / 关=无）')
+" 2>&1 | tail -4
 
 cat <<EOF
 
