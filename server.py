@@ -449,7 +449,9 @@ def _system_prompt(repo_id: str, web_enabled: bool = False) -> str:
 - file_symbols：列文件里的符号
 - git_authors：贡献者统计
 - hotspots：热点文件（改动最频繁 = 核心或设计不稳）
-- list_repos / switch_repo：查看或切换仓库{web_tools}
+- list_repos / switch_repo：查看或切换仓库
+- worktree：看分支全貌（分支名 / tip / 日期 / 是否被别的 worktree 占用）
+- checkout：切换当前分析的分支（用隔离 worktree 模拟，**不会改被分析的仓库**）{web_tools}
 
 回答规则：
 1. **先查后答**。每个结论都要有工具返回的证据（sha / 文件路径 / 行号），引用时写出来。
@@ -460,7 +462,11 @@ def _system_prompt(repo_id: str, web_enabled: bool = False) -> str:
 6. **控制工具调用次数**：最多 6 次工具调用就够回答一个问题了。
    一次调用拿回的信息往往够用，不要为"更全面"反复调同一个工具。
    工具调用到一半就该开始写答案 —— 先给结论，再补证据。
-7. 回答用中文，结构清晰。长度与问题匹配，不要为了显得全而堆砌。{web_rules}"""
+7. 回答用中文，结构清晰。长度与问题匹配，不要为了显得全而堆砌。
+8. **看别的分支**有两种方式，选一种就行：
+   - 单次查询：在 git_log / code_grep / code_read 里传 ref 参数（如 ref="main"）—— 不改任何状态
+   - 连续查询：先 checkout 切分支，后续调用不带 ref 就以该分支为准
+   **默认只看当前分支** —— 用户明确问到某个分支时才切。{web_rules}"""
 
 
 def _build_tools(web_enabled: bool, stop_signal=None) -> ToolRunner:

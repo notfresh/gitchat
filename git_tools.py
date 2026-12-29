@@ -44,16 +44,19 @@ import repos as repos_mod             # noqa: E402
 
 # ---------- 当前数据源（仓库）状态 ----------
 
-_CURRENT = {"repo": None}
+_CURRENT = {"repo": None, "branch": ""}
 
 
 def set_current_repo(repo_id: str | None) -> None:
     """宿主（server）在每次 /api/ask 时按请求设置当前仓库。
 
     switch_repo 工具在会话中途切换时也走这里 —— 单一改口点。
+    切仓库时清掉当前分支（分支是跟着仓库走的）。
     """
     if repo_id is not None:
         repos_mod.get_repo(repo_id)      # 校验在白名单里
+        if repo_id != _CURRENT["repo"]:
+            _CURRENT["branch"] = ""       # 换仓 → 分支重置
     _CURRENT["repo"] = repo_id
 
 
@@ -65,6 +68,16 @@ def _require_repo() -> str:
 
 def _path(repo_id: str) -> str:
     return repos_mod.repo_path(repo_id)
+
+
+def _ref(repo_id: str, explicit: str = "") -> str:
+    """决定这次读操作该看哪个 ref。
+
+    优先级：显式传入的 ref > checkout 工具切出来的当前分支 > 空（= 当前 HEAD）。
+    """
+    if explicit:
+        return explicit
+    return _CURRENT.get("branch", "") if repo_id == _CURRENT["repo"] else ""
 
 
 def _fmt(obj, max_items: int = 20) -> str:
@@ -118,7 +131,8 @@ def t_repo_overview(repo: str = "") -> str:
 
 
 def t_git_log(limit: int = 30, author: str = "", keyword: str = "",
-              path: str = "", since: str = "", repo: str = "") -> str:
+              path: str = "", since: str = "", repo: str = "",
+              ref: str = "") -> str:
     """查提交历史。可按作者 / 关键字 / 文件路径 / 时间过滤。
 
     Args:
@@ -128,10 +142,12 @@ def t_git_log(limit: int = 30, author: str = "", keyword: str = "",
         path: 只看某个文件的提交（自动追踪改名）
         since: 时间下界，如 "6 months ago" / "2026-01-01"
         repo: 仓库 id（留空 = 当前仓库）
+        ref: 分支/commit（留空 = 当前分支；不切分支就能看别的分支）
     """
     rid = repo or _require_repo()
     rows = git_data.git_log(_path(rid), limit=limit, author=author,
-                            keyword=keyword, path=path, since=since)
+                            keyword=keyword, path=path, since=since,
+                            ref=_ref(rid, ref))
     return _fmt([{
         "sha": r["short"], "author": r["author"], "date": r["date"],
         "subject": r["subject"],
@@ -166,34 +182,40 @@ def t_file_history(path: str, limit: int = 30, repo: str = "") -> str:
     } for r in rows])
 
 
-def t_code_grep(pattern: str, glob: str = "", limit: int = 40, repo: str = "") -> str:
+def t_code_grep(pattern: str, glob: str = "", limit: int = 40, repo: str = "",
+                ref: str = "") -> str:
     """在代码里按关键词/正则搜索（走 git 索引，只搜已跟踪文件）。
 
     **用标识符搜，不要用自然语言描述。** 例如搜 "class ConversationLoop"
-    或 "def build_initial_messages"，比搜 "会话循环怎么构建" 命中率高得多。
+    或 "def build_initial_messages", 比搜 "会话循环怎么构建" 命中率高得多。
 
     Args:
         pattern: 正则表达式（git grep 语法）
         glob: 文件类型过滤，如 "*.py" / "*.ts"
         limit: 命中行数上限（默认 40）
         repo: 仓库 id（留空 = 当前仓库）
+        ref: 分支/commit（留空 = 当前分支；不切分支就能搜别的分支）
     """
     rid = repo or _require_repo()
-    rows = git_data.code_grep(_path(rid), pattern, glob=glob, limit=limit)
+    rows = git_data.code_grep(_path(rid), pattern, glob=glob, limit=limit,
+                              ref=_ref(rid, ref))
     return _fmt([{"path": r["path"], "line": r["line"], "text": r["text"]} for r in rows])
 
 
-def t_code_read(path: str, start: int = 1, end: int = 0, repo: str = "") -> str:
-    """读文件的一段内容（默认 HEAD 版本）。
+def t_code_read(path: str, start: int = 1, end: int = 0, repo: str = "",
+                ref: str = "") -> str:
+    """读文件的一段内容（默认当前分支 HEAD 版本）。
 
     Args:
         path: 文件路径（仓库相对路径）
         start: 起始行（1-based）
         end: 结束行（0 = 到文件尾）
         repo: 仓库 id（留空 = 当前仓库）
+        ref: 分支/commit（留空 = 当前分支的 HEAD）
     """
     rid = repo or _require_repo()
-    return _fmt(git_data.code_read(_path(rid), path, start=start, end=end))
+    return _fmt(git_data.code_read(_path(rid), path, start=start, end=end,
+                                   ref=_ref(rid, ref) or "HEAD"))
 
 
 def t_file_symbols(path: str, repo: str = "") -> str:
@@ -233,6 +255,64 @@ def t_hotspots(limit: int = 20, since: str = "", repo: str = "") -> str:
         "path": r["path"], "changes": r["changes"],
         "add": r["add"], "del": r["del"], "churn": r["add"] + r["del"],
     } for r in rows])
+
+
+def t_worktree(repo: str = "", limit: int = 40) -> str:
+    """看这个仓库的分支和 worktree 全貌。
+
+    返回两部分：
+    - branches：所有分支（本地 + 远程），带 tip sha / 最后提交日期 /
+      是否当前分支 / 领先落后多少 / 是否已被别的 worktree 占用
+    - worktrees：现有 worktree（路径 / 分支 / HEAD sha）
+
+    要分析别的分支不用先 checkout —— 直接在别的工具里带 ref 参数即可。
+
+    Args:
+        repo: 仓库 id（留空 = 当前仓库）
+        limit: 分支返回条数（默认 40）
+    """
+    rid = repo or _require_repo()
+    path = _path(rid)
+    return _fmt({
+        "branches": git_data.list_branches(path, limit=limit),
+        "worktrees": git_data.list_worktrees(path),
+        "analysis_worktree": repos_mod.analysis_worktree_path(rid),
+    })
+
+
+def t_checkout(branch: str, repo: str = "") -> str:
+    """切换当前分析的分支。
+
+    **用 worktree 模拟 —— 不碰被分析的仓库**：在 gitchat 自己的
+    data/worktrees/<仓库>/analysis 建一个隔离 worktree，把它的 HEAD 指向目标分支。
+    主仓库当前 checkout 在哪个分支、哪些文件有改动，都完全不受影响。
+
+    切换后，后续的 git_log / code_grep / code_read / file_history
+    不带 ref 参数时就以这个分支为准（也可以每次显式传 ref）。
+
+    Args:
+        branch: 分支名（先用 worktree 工具看有哪些）
+        repo: 仓库 id（留空 = 当前仓库）
+    """
+    rid = repo or _require_repo()
+    path = _path(rid)
+    wt_path = repos_mod.analysis_worktree_path(rid)
+
+    # 分支必须存在 —— 不存在就报错，别建出垃圾 worktree
+    branches = {b["name"] for b in git_data.list_branches(path, limit=500)}
+    if branch not in branches:
+        raise ValueError(
+            f"分支不存在: {branch}\n"
+            f"可用分支（部分）: {', '.join(sorted(branches)[:20])}"
+        )
+
+    result = git_data.ensure_analysis_worktree(path, wt_path, branch=branch)
+    # 记下当前分支 —— 后续 git_log / code_grep / code_read 不带 ref 时以它为准
+    _CURRENT["branch"] = branch
+    result["repo"] = rid
+    result["note"] = ("worktree 隔离模式：被分析的仓库未被修改，"
+                       "主仓库的分支和文件改动不受影响。")
+    return _fmt(result)
 
 
 # ---------- 注册进内核工具表 ----------
@@ -296,6 +376,16 @@ _TOOL_SPECS = [
          "since": {"type": "string", "description": "时间下界（如 '1 year ago'）"},
          "repo": {"type": "string", "description": "仓库 id（留空=当前）"}},
       "required": []}, t_hotspots),
+    ("worktree", "看仓库的分支和 worktree 全貌（分支 tip/日期/是否被占用 + 现有 worktree）。",
+     {"type": "object", "properties": {
+         "repo": {"type": "string", "description": "仓库 id（留空=当前）"},
+         "limit": {"type": "integer", "description": "分支返回条数（默认 40）"}},
+      "required": []}, t_worktree),
+    ("checkout", "切换当前分析的分支（用隔离 worktree 模拟，不修改被分析的仓库）。",
+     {"type": "object", "properties": {
+         "branch": {"type": "string", "description": "分支名（先用 worktree 工具看有哪些）"},
+         "repo": {"type": "string", "description": "仓库 id（留空=当前）"}},
+      "required": ["branch"]}, t_checkout),
 ]
 
 for _name, _desc, _params, _fn in _TOOL_SPECS:

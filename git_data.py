@@ -101,16 +101,26 @@ def git_log(
     keyword: str = "",
     path: str = "",
     since: str = "",
+    ref: str = "",
 ) -> list[dict]:
-    """提交历史。可按作者 / 关键字 / 路径 / 时间过滤。"""
+    """提交历史。可按作者 / 关键字 / 路径 / 时间过滤。
+
+    ref 非空时看那个分支/commit 的历史（不切分支）。
+    """
     args = ["log", f"--max-count={max(1, min(limit, 200))}",
             "--format=%H|%h|%an|%as|%s"]
     if author:
         args.append(f"--author={author}")
     if keyword:
         args.append(f"--grep={keyword}")
+    if ref:
+        # ref 必须在路径过滤之前（git log <ref> -- <path>）
+        args.append(ref)
     if path:
-        args.append(f"--follow")
+        # 注意：--follow 不能跟 ref 同时用（git 2.34 实测不生效），
+        # 所以带 ref 时只按路径过滤，不追改名。
+        if not ref:
+            args.append("--follow")
         args.append(f"--={path}")
     if since:
         args.append(f"--since={since}")
@@ -185,18 +195,24 @@ def file_history(repo_path: str, path: str, limit: int = 30) -> list[dict]:
 
 # ---------- 代码检索（关键词，不用向量） ----------
 
-def code_grep(repo_path: str, pattern: str, glob: str = "", limit: int = 40) -> list[dict]:
+def code_grep(repo_path: str, pattern: str, glob: str = "", limit: int = 40,
+              ref: str = "") -> list[dict]:
     """代码关键词检索（走 git 索引，比 rg 更快且只搜已跟踪文件）。
 
     pattern 是正则（git grep 语法）。命中行数上限 limit。
+    ref 非空时搜那个分支/commit（不切分支）。
     """
-    # git grep 的 --glob 必须放在 pattern 之前。
-    # 注意：git grep **没有** --max-count 选项（实测报 unknown option），
-    # 条数上限在 Python 侧切。
+    # glob 用 **pathspec** 形式（`-- '*.py'`），不能用 `--glob=`：
+    #   git 2.34（本机版本）还不认 `--glob`，会报 unknown option。
+    #   pathspec 形式所有版本都支持。
+    # 注意：git grep **没有** --max-count 选项，条数上限在 Python 侧切。
     args = ["grep", "-n", "-I", "-E"]
-    if glob:
-        args.append(f"--glob={glob}")
     args += ["-e", pattern]
+    if ref:
+        # ref 必须在 `--` 之前（`git grep <pattern> <rev> -- <pathspec>`）
+        args.append(ref)
+    if glob:
+        args += ["--", glob]
     try:
         raw = _run(repo_path, args)
     except GitError as e:
@@ -207,7 +223,10 @@ def code_grep(repo_path: str, pattern: str, glob: str = "", limit: int = 40) -> 
 
     out = []
     for ln in _lines(raw):
-        parts = ln.split(":", 2)
+        # 带 ref 时 git grep 输出是 `ref:path:line:text`（4 段）
+        parts = ln.split(":", 3) if ref else ln.split(":", 2)
+        if ref and len(parts) == 4:
+            parts = parts[1:]           # 去掉 ref 前缀
         if len(parts) < 3:
             continue
         out.append({"path": parts[0], "line": parts[1], "text": parts[2].rstrip()})
@@ -306,3 +325,97 @@ def hotspots(repo_path: str, limit: int = 20, since: str = "") -> list[dict]:
             e["del"] += int(dele)
     out = sorted(agg.values(), key=lambda e: e["add"] + e["del"], reverse=True)
     return out[:limit]
+
+
+# ---------- 分支 / worktree ----------
+
+def list_branches(repo_path: str, limit: int = 60) -> list[dict]:
+    """所有分支（本地 + 远程），带 tip / 日期 / 领先落后 / 是否被 worktree 占用。
+
+    一次 `git branch -a --format=...` 拿全 —— 不逐个 rev-parse（那会慢 60 倍）。
+    """
+    fmt = "%(refname:short)|%(objectname:short)|%(committerdate:short)|%(upstream:short)|%(upstream:track)|%(HEAD)"
+    raw = _run(repo_path, ["branch", "-a", f"--format={fmt}"])
+    occupied = {w["branch"] for w in list_worktrees(repo_path) if w.get("branch")}
+    out = []
+    for ln in _lines(raw):
+        parts = ln.split("|")
+        if len(parts) < 6:
+            continue
+        name, sha, date, upstream, track, head = parts[:6]
+        out.append({
+            "name": name,
+            "sha": sha,
+            "date": date,
+            "remote": name.startswith(("origin/", "upstream/")),
+            "current": head.strip() == "*",
+            "upstream": upstream or "",
+            "track": track or "",
+            "in_use": name in occupied,
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def list_worktrees(repo_path: str) -> list[dict]:
+    """现有 worktree 列表（路径 / 分支 / HEAD sha）。
+
+    用 --porcelain 格式 —— 机器可解析，路径含空格也不会错位。
+    """
+    raw = _run(repo_path, ["worktree", "list", "--porcelain"])
+    out = []
+    cur: dict = {}
+    for ln in raw.split("\n"):
+        ln = ln.strip()
+        if ln.startswith("worktree "):
+            if cur:
+                out.append(cur)
+            cur = {"path": ln[len("worktree "):], "branch": "", "sha": "", "detached": False}
+        elif ln.startswith("HEAD "):
+            cur["sha"] = ln[len("HEAD "):]
+        elif ln.startswith("branch "):
+            # refs/heads/xxx → xxx
+            cur["branch"] = ln[len("branch "):].replace("refs/heads/", "")
+        elif ln == "detached":
+            cur["detached"] = True
+    if cur:
+        out.append(cur)
+    return out
+
+
+def ensure_analysis_worktree(repo_path: str, worktree_path: str,
+                             branch: str = "main") -> dict:
+    """确保有一个**专用** worktree 存在，并让它停在 branch 上。
+
+    **只读、不碰被分析的仓库**：
+    - 用 `--no-checkout` 建 —— 不拷工作区的文件（实测 30009 个文件 = 363MB，
+      改成 no-checkout 只要 4KB）。gitchat 本来就通过 git 命令读文件
+      （`git show <ref>:<path>`），不看工作区。
+    - 用 `--detach` 建 —— 不占分支名，主仓库当前 checkout 的分支不受影响。
+    - 用 `symbolic-ref HEAD <branch>` 切分支 —— **不 checkout 文件**（普通
+      `git checkout` 会把 30009 个文件拷出来）。改的是 worktree 的 HEAD 指向，
+      不是主仓库的。
+
+    已经存在就复用（幂等）—— 反复调用不会重复建。
+    """
+    existing = {os.path.realpath(w["path"]) for w in list_worktrees(repo_path)}
+    target = os.path.realpath(worktree_path)
+
+    if target not in existing:
+        os.makedirs(os.path.dirname(worktree_path), exist_ok=True)
+        # --no-checkout + --detach：只建元数据，不拷文件，不占分支名
+        _run(repo_path, ["worktree", "add", "--detach", "--no-checkout",
+                         worktree_path, branch], timeout=300)
+
+    # 把 worktree 的 HEAD 指向目标分支（symbolic-ref = 改指针，不动文件）
+    head = _run(worktree_path, ["rev-parse", "--abbrev-ref", "HEAD"]).strip()
+    if head != branch:
+        _run(worktree_path, ["symbolic-ref", "HEAD", f"refs/heads/{branch}"],
+             timeout=60)
+
+    return {
+        "worktree": worktree_path,
+        "branch": _run(worktree_path, ["rev-parse", "--abbrev-ref", "HEAD"]).strip(),
+        "sha": _run(worktree_path, ["rev-parse", "HEAD"]).strip(),
+    }

@@ -81,3 +81,24 @@ def list_repos() -> list[dict]:
 def repo_path(repo_id: str) -> str:
     """仓库绝对路径（已过白名单校验）。"""
     return get_repo(repo_id)["path"]
+
+
+def worktrees_root() -> str:
+    """gitchat **专用** worktree 的根目录。
+
+    checkout 工具在这里给每个仓库建一个隔离 worktree —— 不碰被分析的仓库，
+    主仓库 checkout 在哪个分支都不受影响。
+
+    默认 = 本仓的 data/worktrees（data/ 已在 .gitignore 里）。
+    环境变量 GITCHAT_WORKTREES_ROOT 可覆盖（多机部署时用）。
+    """
+    env = os.environ.get("GITCHAT_WORKTREES_ROOT")
+    if env:
+        return os.path.abspath(os.path.expanduser(os.path.expandvars(env)))
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(here, "data", "worktrees")
+
+
+def analysis_worktree_path(repo_id: str) -> str:
+    """某个仓库的专用分析 worktree 路径。"""
+    return os.path.join(worktrees_root(), repo_id, "analysis")
