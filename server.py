@@ -36,6 +36,11 @@ KERNEL_DIR = os.environ.get("KERNEL_DIR", "/path/to/minimal-agent-v2")
 os.environ.setdefault("RAGBOOK_DB_PATH", os.path.join(GIT_DIR, "data", "sessions.db"))
 # 分享快照库同样独立 —— 同理，不能跟 rag-on-book 抢 shares.db。
 os.environ.setdefault("RAGBOOK_SHARES_DB_PATH", os.path.join(GIT_DIR, "data", "shares.db"))
+# **用户库共享** —— 两个应用共用一份 users.db（同一套账号、同一份 users 表）。
+# 不设就默认 rag-on-book 那份（用户表是共用的，拆开没有意义）。
+if not os.environ.get("RAGBOOK_USERS_DB_PATH"):
+    _rb_users_db = os.path.join(RAGBOOK_DIR, "data", "users.db")
+    os.environ["RAGBOOK_USERS_DB_PATH"] = _rb_users_db
 os.makedirs(os.path.join(GIT_DIR, "data"), exist_ok=True)
 
 # 插入顺序：内核先、本仓最后 → 本仓模块优先（同名模块不遮蔽）
@@ -51,6 +56,7 @@ import git_cache                      # noqa: E402
 import git_tools                      # noqa: E402  # import 即注册 11 个 git 工具
 import repos as repos_mod            # noqa: E402
 import web as session_mod             # noqa: E402  # rag-on-book 的会话层（复用）
+import users as users_mod             # noqa: E402  # rag-on-book 的用户层（复用，同一份 users.db）
 import git_page                       # noqa: E402
 import git_share                      # noqa: E402  # git 证据的分享页渲染
 import share_page                     # noqa: E402  # rag-on-book 的分享页骨架（复用）
@@ -75,6 +81,12 @@ PORT = int(os.environ.get("GITCHAT_PORT", "84"))
 TOKEN = os.environ.get("GITCHAT_TOKEN", "")
 
 app = Flask(__name__)
+# 登录态：secret_key + cookie 加固。**必须调** —— 没配的话 flask.session
+# 不可用，登录接口直接 500。走 users.configure_app() 是为了跟 ragbook-agent
+# 的 app 用同一份 secret_key（A 系统登录了 B 系统也认）。
+users_mod.configure_app(app)
+if users_mod.secret_is_ephemeral():
+    print("[gitchat] 警告：没设 SECRET_KEY，登录态重启即失效（多人用请务必设）")
 
 # 在跑任务登记表（内核提供的单例逻辑，这里建一个进程内实例）
 TASKS = TaskRegistry()
@@ -112,9 +124,13 @@ def _check_token() -> bool:
     return bool(supplied) and supplied == TOKEN
 
 
+# 注册给 users 层 —— 带对 token 的请求一律当 admin。
+users_mod.set_token_checker(_check_token)
+
+
 @app.before_request
 def _guard():
-    """除静态页与健康检查外，全部要 token。
+    """除静态页与健康检查外，全部要 token 或登录态。
 
     **例外：/s/<token> 分享页免 token** —— 链接本身就是凭证，
     要求对方再带 token 就没法分享了。
@@ -124,11 +140,23 @@ def _guard():
         return None
     if path.startswith("/s/"):
         return None
-    if path == "/" and request.args.get("token") == TOKEN:
+    # 登录相关的接口本身要免鉴权 —— 不然没登录怎么登录
+    if path in ("/api/login", "/api/logout", "/api/me", "/api/users"):
         return None
-    if not _check_token():
-        return jsonify({"error": "需要 token（header X-GitChat-Token 或 ?token=）"}), 401
-    return None
+    # **HTML 壳免鉴权** —— 前端要拿到页面才能显示登录框。
+    # 页面本身没有数据（数据全在 /api/*，那些照样要登录）。
+    # 判断方式：路径不是 /api/* 开头 → 当成页面/静态资源，放行。
+    # （不能用 Accept 判断 —— 反代不一定透传那个头。）
+    if not path.startswith("/api/"):
+        return None
+    # **主 token 直通** —— admin 的免登录通道。带对 token 就当 admin，
+    # 能看到/删所有会话，也能延续无归属的存量会话。
+    if _check_token():
+        return None
+    # 登录态直通 —— 普通用户用 cookie 进。
+    if users_mod.effective_user():
+        return None
+    return jsonify({"error": "需要登录（POST /api/login）或 token"}), 401
 
 
 # ---------- 页面 ----------
@@ -199,22 +227,39 @@ def api_repo_info():
 
 @app.route("/api/sessions")
 def api_sessions_list():
-    return jsonify({"sessions": session_mod.list_sessions(limit=50)})
+    user = users_mod.effective_user()
+    if not user:
+        return jsonify({"error": "请先登录"}), 401
+    return jsonify({"sessions": session_mod.list_sessions(limit=50, user=user), "user": user})
 
 
 @app.route("/api/sessions", methods=["POST"])
 def api_sessions_create():
+    user = users_mod.effective_user()
+    if not user:
+        return jsonify({"error": "请先登录"}), 401
     data = session_mod._parse_json_body()
     # gitchat 的会话绑定的是仓库 —— 复用 rag-on-book 会话层的 book 列存 repo id
-    sid = session_mod.get_or_create_session(None, book=data.get("repo") or None)
+    sid = session_mod.get_or_create_session(
+        None, book=data.get("repo") or None, user_id=user["id"])
     return jsonify({"session_id": sid})
 
 
 @app.route("/api/session/<sid>", methods=["GET", "DELETE"])
 def api_session(sid):
+    user = users_mod.effective_user()
+    if not user:
+        return jsonify({"error": "请先登录"}), 401
+    owner = session_mod.get_session_owner(sid)
+    if owner is None:
+        return jsonify({"error": "会话不存在"}), 404
     if request.method == "DELETE":
+        if not users_mod.can_delete_session(user, owner):
+            return jsonify({"error": "没有权限删这个会话"}), 403
         session_mod.delete_session(sid)
         return jsonify({"ok": True})
+    if not users_mod.can_see_session(user, owner):
+        return jsonify({"error": "没有权限看这个会话"}), 403
     msgs = session_mod.get_messages(sid)
     with session_mod._db() as c:
         row = c.execute("SELECT title FROM sessions WHERE id=?", (sid,)).fetchone()
@@ -222,14 +267,56 @@ def api_session(sid):
         "session_id": sid,
         "title": (row["title"] if row else "新对话"),
         "messages": msgs,
+        "user_id": owner,
+        "owner_label": users_mod.owner_label(owner, users_mod.list_users()),
     })
 
 
 @app.route("/api/sessions/<sid>/rename", methods=["POST"])
 def api_sessions_rename(sid):
+    user = users_mod.effective_user()
+    if not user:
+        return jsonify({"error": "请先登录"}), 401
+    owner = session_mod.get_session_owner(sid)
+    if owner is None:
+        return jsonify({"error": "会话不存在"}), 404
+    if not users_mod.can_see_session(user, owner):
+        return jsonify({"error": "没有权限改这个会话"}), 403
     data = session_mod._parse_json_body()
     session_mod.rename_session(sid, data.get("title") or "")
     return jsonify({"ok": True})
+
+
+# ---- 登录 / 用户（逻辑全在 rag-on-book 的 users.py + web.py，这里只挂路由）----
+
+@app.route("/api/login", methods=["POST"])
+def api_login():
+    return session_mod.api_login()
+
+
+@app.route("/api/logout", methods=["POST"])
+def api_logout():
+    return session_mod.api_logout()
+
+
+@app.route("/api/me")
+def api_me():
+    return session_mod.api_me()
+
+
+@app.route("/api/users", methods=["GET"])
+def api_users_list():
+    return session_mod.api_users_list()
+
+
+@app.route("/api/users", methods=["POST"])
+def api_users_create():
+    return session_mod.api_users_create()
+
+
+@app.route("/api/users/<int:uid>", methods=["DELETE"])
+def api_users_delete(uid):
+    return session_mod.api_users_delete(uid)
 
 
 # ---------- 分享快照（只读副本，独立于原会话） ----------
@@ -259,6 +346,16 @@ def api_share_create():
     ids = data.get("message_ids") or []
     if not sid or not ids:
         return jsonify({"error": "session_id 和 message_ids 必填"}), 400
+
+    # 分享别人的会话 = 泄露。校验归属。
+    user = users_mod.effective_user()
+    if not user:
+        return jsonify({"error": "请先登录"}), 401
+    owner = session_mod.get_session_owner(sid)
+    if owner is None:
+        return jsonify({"error": "会话不存在"}), 404
+    if not users_mod.can_see_session(user, owner):
+        return jsonify({"error": "没有权限分享这个会话"}), 403
 
     try:
         meta, payload = session_mod.collect_share_snapshot(
@@ -298,7 +395,19 @@ def api_share_view(token):
 
 @app.route("/api/share/<token>", methods=["DELETE"])
 def api_share_delete(token):
-    """DELETE /api/share/<token> → 撤销（快照数据保留，只有权限位翻转）。"""
+    """DELETE /api/share/<token> → 撤销（快照数据保留，只有权限位翻转）。
+
+    归属校验：只有分享的会话主人和 admin 能撤销。
+    """
+    sh = shares_mod.get(token)
+    if not sh:
+        return jsonify({"error": "分享不存在或已撤销"}), 404
+    user = users_mod.effective_user()
+    if not user:
+        return jsonify({"error": "请先登录"}), 401
+    owner = session_mod.get_session_owner(sh["session_id"])
+    if owner is not None and not users_mod.can_delete_session(user, owner):
+        return jsonify({"error": "没有权限撤销这个分享"}), 403
     ok = shares_mod.revoke(token)
     return jsonify({"ok": True}) if ok else (jsonify({"error": "分享不存在或已撤销"}), 404)
 
@@ -404,6 +513,18 @@ def api_ask():
     if not query:
         return jsonify({"error": "query 不能为空"}), 400
 
+    # 登录 + 会话归属校验（2026-12-28 加用户模块）
+    user = users_mod.effective_user()
+    if not user:
+        return jsonify({"error": "请先登录"}), 401
+    sid_in = data.get("session_id")
+    if sid_in:
+        owner = session_mod.get_session_owner(sid_in)
+        if owner is None:
+            return jsonify({"error": "会话不存在"}), 404
+        if not users_mod.can_continue_session(user, owner):
+            return jsonify({"error": "没有权限继续这个会话"}), 403
+
     repo_id = data.get("repo") or None
     if repo_id:
         try:
@@ -415,7 +536,7 @@ def api_ask():
         if repo_id is None:
             return jsonify({"error": "没有可用仓库"}), 503
 
-    sid = session_mod.get_or_create_session(data.get("session_id"), book=repo_id)
+    sid = session_mod.get_or_create_session(sid_in, book=repo_id, user_id=user["id"])
     git_tools.set_current_repo(repo_id)
 
     history = [

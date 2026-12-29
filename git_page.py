@@ -50,6 +50,53 @@ body{
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:none}
 
+/* ---- 登录页（跟 rag-on-book 同一套样式） ---- */
+.login-page{position:fixed;inset:0;z-index:999;background:var(--bg);
+  display:flex;align-items:center;justify-content:center}
+.login-page[hidden]{display:none}
+.login-card{width:min(340px,88vw);background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--radius);padding:28px 26px 24px;text-align:center;
+  box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.login-mark{width:44px;height:44px;margin:0 auto 12px;border-radius:11px;
+  background:var(--accent-soft);border:1px solid var(--accent-line);
+  color:var(--accent);font-weight:700;font-size:20px;line-height:44px}
+.login-title{font-size:17px;font-weight:600}
+.login-sub{color:var(--fg-faint);font-size:12.5px;margin:4px 0 20px}
+.login-card input{width:100%;margin-bottom:10px;padding:10px 12px;font-size:14px;
+  background:var(--surface-2);color:var(--fg);border:1px solid var(--line);
+  border-radius:var(--radius-sm);outline:none}
+.login-card input:focus{border-color:var(--accent-line)}
+.login-err{color:var(--danger);font-size:12.5px;min-height:17px;margin-bottom:6px}
+.login-btn{width:100%;padding:10px;font-size:14px;font-weight:600;cursor:pointer;
+  background:var(--accent);color:var(--accent-fg);border:none;border-radius:var(--radius-sm)}
+.login-btn:hover{filter:brightness(1.08)}
+
+/* ---- 账号菜单 ---- */
+.user-menu{position:relative}
+.user-btn{display:flex;align-items:center;gap:5px;padding:5px 10px;
+  background:var(--surface-2);color:var(--fg-dim);font-size:12.5px;
+  border:1px solid var(--line);border-radius:var(--radius-sm);max-width:130px}
+.user-btn:hover{color:var(--fg);border-color:var(--accent-line)}
+.user-btn span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.user-btn .caret{color:var(--fg-faint);font-size:10px}
+.user-drop{position:absolute;right:0;top:calc(100% + 6px);min-width:150px;z-index:60;
+  background:var(--surface-3);border:1px solid var(--line);border-radius:var(--radius-sm);
+  box-shadow:0 12px 32px rgba(0,0,0,.45);overflow:hidden}
+.user-drop[hidden]{display:none}
+.ud-row{padding:9px 12px;color:var(--fg-faint);font-size:11.5px;
+  border-bottom:1px solid var(--line-soft)}
+.ud-item{display:block;width:100%;text-align:left;padding:9px 12px;cursor:pointer;
+  background:none;border:none;color:var(--fg-dim);font-size:13px}
+.ud-item:hover{background:var(--surface);color:var(--fg)}
+
+/* ---- 会话归属徽章（只在 admin 视角出现） ---- */
+.owner-badge{display:inline-block;margin-left:6px;padding:1px 6px;font-size:10.5px;
+  line-height:1.5;border-radius:4px;vertical-align:middle;
+  background:var(--surface-2);color:var(--fg-faint);border:1px solid var(--line)}
+.owner-badge.legacy{color:var(--accent);border-color:var(--accent-line);
+  background:var(--accent-soft)}
+.sess-item .t>div:first-child{display:flex;align-items:center;min-width:0}
+
 /* ---- 布局 ---- */
 .app{display:grid;grid-template-columns:240px 1fr 300px;height:100vh}
 /* 1180 以下：两列（左栏 + 主区）。右栏改成抽屉（见下面 .side-right 的规则），
@@ -398,6 +445,20 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
 </style>
 </head>
 <body>
+
+<!-- ===== 登录页（没登录时盖住整个应用） ===== -->
+<div class="login-page" id="loginPage" hidden>
+  <form class="login-card" id="loginForm" onsubmit="return doLogin(event)">
+    <div class="login-mark">G</div>
+    <div class="login-title">GitChat</div>
+    <div class="login-sub">代码考古 · 登录后使用</div>
+    <input type="text" id="loginUser" placeholder="用户名" autocomplete="username" autofocus>
+    <input type="password" id="loginPass" placeholder="密码" autocomplete="current-password">
+    <div class="login-err" id="loginErr"></div>
+    <button type="submit" class="login-btn">登录</button>
+  </form>
+</div>
+
 <div class="app">
   <div class="topbar">
     <button class="menu-btn" onclick="toggleSidebar()" aria-label="会话列表">☰</button>
@@ -406,6 +467,16 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
     <span class="repo-meta" id="repoMeta"></span>
     <span class="spacer"></span>
     <span class="sess-title" id="sessTitle">新对话</span>
+    <div class="user-menu">
+      <button class="btn user-btn" id="userBtn" onclick="toggleUserMenu(event)" title="账号">
+        <span id="userName">—</span><span class="caret">▾</span>
+      </button>
+      <div class="user-drop" id="userDrop" hidden>
+        <div class="ud-row" id="udRole"></div>
+        <button class="ud-item" id="udManage" onclick="manageUsers()">管理用户</button>
+        <button class="ud-item" onclick="doLogout()">退出登录</button>
+      </div>
+    </div>
     <button class="btn info-btn" onclick="toggleInfo()">仓库</button>
     <button class="btn" onclick="newSession()">新对话</button>
   </div>
@@ -446,6 +517,9 @@ const TOKEN = localStorage.getItem('gitchat_token') || new URLSearchParams(locat
 if (TOKEN) localStorage.setItem('gitchat_token', TOKEN);
 
 let REPOS = [], REPO = null, SID = null, SESSIONS = [];
+// 当前登录用户 + 是否 admin（启动时从 /api/me 拿）
+let ME = {id:0, username:'', is_admin:false};
+let IS_ADMIN = false;
 
 // 手机抽屉：左栏滑出/滑入 + 遮罩。
 // 桌面端 (>820px) 左栏是常驻列，抽屉逻辑不生效 —— CSS 已处理位置，
@@ -482,6 +556,62 @@ function esc(s) {
     ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+// ===== 登录 / 账号 =====
+
+async function doLogin(e) {
+  if (e) e.preventDefault();
+  const u = document.getElementById('loginUser').value.trim();
+  const p = document.getElementById('loginPass').value;
+  const err = document.getElementById('loginErr');
+  err.textContent = '';
+  if (!u || !p) { err.textContent = '用户名和密码都要填'; return false; }
+  const r = await fetch(BASE + 'api/login', {
+    method: 'POST',
+    headers: Object.assign({'Content-Type': 'application/json'},
+                           TOKEN ? {'X-GitChat-Token': TOKEN} : {}),
+    body: JSON.stringify({username: u, password: p}),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { err.textContent = d.error || '登录失败'; return false; }
+  location.reload();
+  return false;
+}
+
+async function doLogout() {
+  await fetch(BASE + 'api/logout', {method: 'POST'});
+  location.reload();
+}
+
+function toggleUserMenu(e) {
+  if (e) e.stopPropagation();
+  const d = document.getElementById('userDrop');
+  d.hidden = !d.hidden;
+}
+document.addEventListener('click', e => {
+  if (!e.target.closest('.user-menu')) document.getElementById('userDrop').hidden = true;
+});
+
+// admin 才有 —— 弹个简单的用户管理框
+async function manageUsers() {
+  document.getElementById('userDrop').hidden = true;
+  const r = await fetch(BASE + 'api/users');
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { alert(d.error || '只有 admin 能管理用户'); return; }
+  const rows = (d.users || []).map(u =>
+    `${u.id}. ${u.username}${u.is_admin ? ' [admin]' : ''}`).join('\n');
+  const name = prompt('新建用户（格式：用户名 密码 [admin]）\n\n现有用户：\n' + rows + '\n\n输入要新建的用户：');
+  if (!name) return;
+  const parts = name.trim().split(/\s+/);
+  if (parts.length < 2) { alert('格式：用户名 密码 [admin]'); return; }
+  const cr = await fetch(BASE + 'api/users', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({username: parts[0], password: parts[1], is_admin: (parts[2] === 'admin')}),
+  });
+  const cd = await cr.json().catch(() => ({}));
+  if (!cr.ok) { alert(cd.error || '创建失败'); return; }
+  alert('已创建用户: ' + parts[0]);
+}
+
 // md 渲染（轻量：代码块 + 行内 code + 粗体）
 function md(text) {
   let s = esc(text);
@@ -492,6 +622,26 @@ function md(text) {
 }
 
 async function init() {
+  // ===== 登录门禁 =====
+  // 没登录 → 显示登录页，不加载任何数据（后端也会 401，双保险）
+  try {
+    const me = await api('api/me');
+    if (!me.user) {
+      document.getElementById('loginPage').hidden = false;
+      document.querySelector('.app').style.display = 'none';
+      document.getElementById('loginUser').focus();
+      return;
+    }
+    ME = me.user;
+    IS_ADMIN = !!ME.is_admin;
+    document.getElementById('userName').textContent = ME.username;
+    document.getElementById('udRole').textContent = IS_ADMIN ? '管理员' : '普通用户';
+    document.getElementById('udManage').hidden = !IS_ADMIN;
+  } catch (e) {
+    document.getElementById('loginPage').hidden = false;
+    document.querySelector('.app').style.display = 'none';
+    return;
+  }
   try {
     REPOS = await api('api/repos');
   } catch (e) {
@@ -582,7 +732,10 @@ async function loadSessions() {
   box.innerHTML = SESSIONS.map(s => `
     <div class="sess-item${s.id === SID ? ' active' : ''}" data-sid="${esc(s.id)}" onclick="switchSession('${esc(s.id)}')">
       <div class="t">
-        <div>${esc(s.title || '新对话')}</div>
+        <div>${esc(s.title || '新对话')}${
+          (IS_ADMIN && s.user_id !== ME.id)
+            ? `<span class="owner-badge${s.user_id===0?' legacy':''}">${esc(s.owner_label||'未归属')}</span>`
+            : ''}</div>
         <div class="m"><span>${s.msg_count || 0} 条</span>${s.book ? '<span>' + esc(s.book) + '</span>' : ''}</div>
       </div>
       <div class="ops">
