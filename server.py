@@ -480,7 +480,8 @@ def api_share_create():
         return jsonify({"error": e.message}), e.status
 
     token, created = shares_mod.create_or_revive(
-        sid, meta["ids"], meta["title"], payload, meta["label"])
+        sid, meta["ids"], meta["title"], payload, meta["label"],
+        user_id=int(user["id"]))
     return jsonify({"ok": True, "token": token, "url": "/s/" + token, "created": created})
 
 
@@ -526,6 +527,50 @@ def api_share_delete(token):
         return jsonify({"error": "没有权限撤销这个分享"}), 403
     ok = shares_mod.revoke(token)
     return jsonify({"ok": True}) if ok else (jsonify({"error": "分享不存在或已撤销"}), 404)
+
+
+@app.route("/api/shares/mine")
+def api_shares_mine():
+    """GET /api/shares/mine → 我创建的分享列表。
+
+    要登录。返回每条的 token / 标题 / 仓库 / 时间 / 撤销状态。
+    """
+    user = users_mod.effective_user()
+    if not user:
+        return jsonify({"error": "请先登录"}), 401
+    include_revoked = request.args.get("all") in ("1", "true", "yes")
+    rows = shares_mod.list_by_user(int(user["id"]), limit=200,
+                                   include_revoked=include_revoked)
+    users = users_mod.list_users()
+    out = []
+    for r in rows:
+        r["url"] = "/s/" + r["token"]
+        r["author_label"] = users_mod.owner_label(r.get("user_id", 0), users)
+        r["label"] = _repo_label(r.get("book") or "")
+        out.append(r)
+    return jsonify({"shares": out, "count": len(out)})
+
+
+@app.route("/api/shares/explore")
+def api_shares_explore():
+    """GET /api/shares/explore → 广场：别人分享的好内容。
+
+    **要登录**（跟其他 /api/* 一致）—— 广场会把所有分享列出来，
+    等于公开了这些对话的存在。分享页本身仍然免登录（链接就是凭证）。
+    只列未撤销的，按时间倒序。不含正文，点进去才加载。
+    """
+    limit = min(int(request.args.get("limit") or 60), 200)
+    offset = max(int(request.args.get("offset") or 0), 0)
+    rows = shares_mod.list_public(limit=limit, offset=offset)
+    users = users_mod.list_users()
+    out = []
+    for r in rows:
+        r["url"] = "/s/" + r["token"]
+        r["author_label"] = users_mod.owner_label(r.get("user_id", 0), users)
+        r["label"] = _repo_label(r.get("book") or "")
+        out.append(r)
+    return jsonify({"shares": out, "count": len(out),
+                    "total": shares_mod.count_public()})
 
 
 def _system_prompt(repo_id: str, web_enabled: bool = False,
@@ -891,6 +936,9 @@ def _extract_evidence(messages: list[dict]) -> list[dict]:
 
 if __name__ == "__main__":
     session_mod.init_db()
+    # 分享库也要在启动时建表 —— 不然第一次访问分享相关接口才建，
+    # 而「user_id」列的迁移（2026-12-29 加「我的分享」时加的）就漏掉了。
+    shares_mod.init_db()
     print(f"gitchat: port={PORT} model={MODEL} "
           f"tools={len(git_tools.GIT_TOOL_NAMES)}+{len(web_search.WEB_TOOL_NAMES)}"
           f"（git {len(git_tools.GIT_TOOL_NAMES)} / 联网 {len(web_search.WEB_TOOL_NAMES)}）")

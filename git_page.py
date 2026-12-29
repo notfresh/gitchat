@@ -97,6 +97,45 @@ button{cursor:pointer;background:none;border:none}
 .um-btn:hover:not(:disabled){border-color:var(--danger);color:var(--danger)}
 .um-btn:disabled{opacity:.4;cursor:not-allowed}
 .um-empty{padding:14px 12px;color:var(--fg-faint);font-size:12.5px;text-align:center}
+
+/* ---- 分享列表弹窗（我的分享 / 广场） ---- */
+/* 复用 um-modal 的遮罩+卡片骨架，宽度放宽（列表项有标题+作者+时间+按钮） */
+.sh-modal{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.55);
+  display:flex;align-items:center;justify-content:center;padding:16px}
+.sh-modal[hidden]{display:none}
+.sh-card{width:min(620px,94vw);max-height:86vh;overflow:auto;background:var(--surface);
+  border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px 20px;
+  box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.sh-head{display:flex;align-items:center;margin-bottom:4px}
+.sh-title{font-size:15px;font-weight:600}
+.sh-head .spacer{flex:1}
+.sh-x{background:none;border:none;color:var(--fg-faint);font-size:16px;cursor:pointer;
+  padding:2px 6px;border-radius:5px}
+.sh-x:hover{background:var(--surface-2);color:var(--fg)}
+.sh-sub{font-size:12px;color:var(--fg-faint);margin-bottom:12px}
+/* 一条分享 */
+.sh-item{display:flex;align-items:center;gap:10px;padding:10px 12px;
+  border:1px solid var(--line-soft);border-radius:var(--radius-sm);margin-bottom:8px;
+  background:var(--surface-2)}
+.sh-main{flex:1;min-width:0}
+.sh-t{font-size:13.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sh-m{font-size:11.5px;color:var(--fg-faint);margin-top:3px;
+  display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.sh-m .tag{padding:0 5px;border-radius:4px;background:var(--surface-3);
+  border:1px solid var(--line);font-size:10.5px}
+.sh-m .tag.revoked{background:transparent;color:var(--fg-faint);
+  border-color:var(--line);text-decoration:line-through}
+/* 打开分享页 */
+.sh-open{font-size:12px;padding:4px 11px;cursor:pointer;border-radius:5px;
+  background:none;border:1px solid var(--line);color:var(--fg-dim);white-space:nowrap}
+.sh-open:hover{border-color:var(--accent-line);color:var(--accent)}
+/* 取消分享（危险操作 —— hover 变红，不是金色） */
+.sh-revoke{font-size:12px;padding:4px 11px;cursor:pointer;border-radius:5px;
+  background:none;border:1px solid var(--line);color:var(--fg-dim);white-space:nowrap}
+.sh-revoke:hover{border-color:var(--danger);color:var(--danger)}
+.sh-revoke:disabled{opacity:.4;cursor:not-allowed}
+.sh-empty{padding:30px 12px;color:var(--fg-faint);font-size:13px;text-align:center}
+.sh-err{color:var(--danger);font-size:12px;padding:8px 0}
 .um-form{border-top:1px solid var(--line-soft);padding-top:14px}
 .um-sub{font-size:12.5px;color:var(--fg-dim);margin-bottom:9px}
 .um-form input[type=text],.um-form input[type=password]{width:100%;margin-bottom:9px;
@@ -515,6 +554,10 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
   .repo-select{flex:1 1 auto; min-width:0; max-width:none; padding:5px 7px; font-size:13px}
   .drawer-only{display:block}
   .btn{padding:5px 9px; font-size:12px}
+  /* 顶栏在手机上一行要放：☰ + 仓库选择器 + 账号 + 仓库 + 广场 + 新对话 ——
+     塞不下。「广场」收进账号菜单（.explore-btn 隐藏，菜单里有「我的分享」，
+     广场也放进去一份），手机上从账号菜单进。 */
+  .explore-btn{display:none}
   /* 消息气泡留出呼吸位 */
   .msg .bubble{padding:10px 12px}
   .ev{flex-wrap:wrap; gap:4px 8px}
@@ -587,6 +630,19 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
   </div>
 </div>
 
+<!-- ===== 分享列表弹窗（我的分享 / 广场） ===== -->
+<div class="sh-modal" id="shareListModal" hidden>
+  <div class="sh-card">
+    <div class="sh-head">
+      <span class="sh-title" id="shListTitle">我的分享</span>
+      <span class="spacer"></span>
+      <button class="sh-x" onclick="closeShareList()" aria-label="关闭">✕</button>
+    </div>
+    <div class="sh-sub" id="shListSub"></div>
+    <div id="shListBody"><div class="sh-empty"><span class="spinner"></span> 加载中…</div></div>
+  </div>
+</div>
+
 <div class="app">
   <div class="topbar">
     <button class="menu-btn" onclick="toggleSidebar()" aria-label="会话列表">☰</button>
@@ -601,11 +657,14 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
       </button>
       <div class="user-drop" id="userDrop" hidden>
         <div class="ud-row" id="udRole"></div>
+        <button class="ud-item" onclick="openMyShares()">我的分享</button>
+        <button class="ud-item" onclick="openExplore()">广场</button>
         <button class="ud-item" id="udManage" onclick="manageUsers()">管理用户</button>
         <button class="ud-item" onclick="doLogout()">退出登录</button>
       </div>
     </div>
     <button class="btn info-btn" onclick="toggleInfo()">仓库</button>
+    <button class="btn explore-btn" onclick="openExplore()" title="看别人分享的好内容">广场</button>
     <button class="btn" onclick="newSession()">新对话</button>
   </div>
 
@@ -747,8 +806,12 @@ function toggleUserMenu(e) {
   const d = document.getElementById('userDrop');
   d.hidden = !d.hidden;
 }
+// 关掉账号菜单 —— 点菜单里的项时用（否则菜单会浮在新弹窗上面）
+function closeUserMenu() {
+  document.getElementById('userDrop').hidden = true;
+}
 document.addEventListener('click', e => {
-  if (!e.target.closest('.user-menu')) document.getElementById('userDrop').hidden = true;
+  if (!e.target.closest('.user-menu')) closeUserMenu();
 });
 
 // admin 才有 —— 用户管理弹窗（列出 / 新建 / 删除）
@@ -1321,6 +1384,107 @@ function doCopyBtn(btn, text) {
       btn.title = '复制';
     }, 1400);
   });
+}
+
+// ===== 我的分享 / 广场 =====
+// 「我的分享」= 我创建过的分享，可取消。
+// 「广场」= 别人分享的好内容，只读。
+// 两个列表共用一个弹窗（SHARE_MODE 决定标题、数据源、要不要撤销按钮）。
+
+let SHARE_MODE = 'mine';
+
+function shareItemHtml(s, canRevoke) {
+  const when = s.created_at ? new Date(s.created_at * 1000).toLocaleString('zh-CN', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+  }) : '';
+  const revoked = s.revoked ? ' revoked' : '';
+  const label = s.label || s.book || '';
+  const author = (SHARE_MODE === 'explore') ? (s.author_label || '未归属') : '';
+  return `<div class="sh-item">
+    <div class="sh-main">
+      <div class="sh-t" title="${esc(s.title || '')}">${esc(s.title || '未命名分享')}</div>
+      <div class="sh-m">
+        ${label ? `<span class="tag">${esc(label)}</span>` : ''}
+        ${author ? `<span>${esc(author)}</span>` : ''}
+        <span>${esc(when)}</span>
+        ${s.revoked ? '<span class="tag revoked">已取消</span>' : ''}
+      </div>
+    </div>
+    <button class="sh-open" onclick="openSharePage('${esc(s.token)}')">打开</button>
+    ${canRevoke && !s.revoked
+      ? `<button class="sh-revoke" onclick="revokeShare('${esc(s.token)}', this)">取消分享</button>`
+      : ''}
+  </div>`;
+}
+
+async function openShareList(mode) {
+  SHARE_MODE = mode;
+  const isMine = mode === 'mine';
+  // 账号菜单要收掉 —— 否则它会浮在新弹窗上面（z-index 比弹窗低，看着像穿帮）
+  closeUserMenu();
+  document.getElementById('shListTitle').textContent = isMine ? '我的分享' : '广场';
+  document.getElementById('shListSub').textContent = isMine
+    ? '你分享出去的对话。取消后链接立即失效。'
+    : '别人分享的好内容。点「打开」看详情。';
+  document.getElementById('shareListModal').hidden = false;
+  const body = document.getElementById('shListBody');
+  body.innerHTML = '<div class="sh-empty"><span class="spinner"></span> 加载中…</div>';
+  try {
+    const d = await api(isMine ? 'api/shares/mine' : 'api/shares/explore');
+    const list = d.shares || [];
+    if (!list.length) {
+      body.innerHTML = `<div class="sh-empty">${isMine
+        ? '你还没分享过对话<br>在回答右边点分享图标试试'
+        : '广场还是空的<br>等别人分享吧'}</div>`;
+      return;
+    }
+    body.innerHTML = list.map(s => shareItemHtml(s, isMine)).join('');
+  } catch (e) {
+    body.innerHTML = '<div class="sh-err">' + esc(e.message) + '</div>';
+  }
+}
+
+function openMyShares() {
+  closeUserMenu();
+  openShareList('mine');
+}
+
+function openExplore() {
+  openShareList('explore');
+}
+
+function closeShareList() {
+  document.getElementById('shareListModal').hidden = true;
+}
+
+// 打开分享页 —— 新标签页，链接本身就是凭证
+function openSharePage(token) {
+  window.open(BASE + 's/' + token, '_blank', 'noopener');
+}
+
+// 取消分享
+async function revokeShare(token, btn) {
+  if (!confirm('取消分享后，这个链接立即失效（内容仍保留在本机数据库）。确定？')) return;
+  if (btn) btn.disabled = true;
+  try {
+    await api('api/share/' + token, {method: 'DELETE'});
+    // 原地把这行标成已取消，不用整个列表重载
+    const item = btn ? btn.closest('.sh-item') : null;
+    if (item) {
+      btn.remove();
+      const meta = item.querySelector('.sh-m');
+      if (meta && !meta.querySelector('.tag.revoked')) {
+        const t = document.createElement('span');
+        t.className = 'tag revoked';
+        t.textContent = '已取消';
+        meta.appendChild(t);
+      }
+      item.style.opacity = '.55';
+    }
+  } catch (e) {
+    alert(e.message);
+    if (btn) btn.disabled = false;
+  }
 }
 
 // ===== 分享：手选几轮对话 =====
