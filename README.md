@@ -24,7 +24,7 @@ hermes-agent-plus 上 939ms，命中精确。
 gitchat/
   server.py       ← 入口（:84），Flask 路由 + token 鉴权 + 内核装配
   git_data.py     ← 唯一的 git 命令执行点（只读）
-  git_tools.py    ← 11 个 agent 工具（register_external 注册）
+  git_tools.py    ← 13 个 agent 工具（register_external 注册）
   git_cache.py    ← 聚合统计缓存（键含 HEAD sha，拉代码自动失效）
   git_share.py    ← 分享页的 git 证据渲染（commit/file/code 卡片）
   repos.py        ← 仓库白名单
@@ -36,21 +36,23 @@ gitchat/
 
 **新增仓库**：在 `repos/<id>/repo.json` 里加个文件，不用改代码。
 
-## 工具（11 个）
+## 工具（13 个）
 
 | 工具 | 作用 |
 |---|---|
 | list_repos | 列出可分析仓库 |
 | switch_repo | 切换当前仓库 |
 | repo_overview | 提交数/时间跨度/贡献者数/浅克隆标记 |
-| git_log | 提交历史（作者/关键字/路径/时间过滤） |
+| git_log | 提交历史（作者/关键字/路径/时间过滤，可带 ref） |
 | commit_detail | 单提交改了哪些文件、增删行 |
 | file_history | 文件演化史（含改名追踪） |
-| code_grep | 代码关键词搜索 |
-| code_read | 读文件片段 |
+| code_grep | 代码关键词搜索（可带 ref） |
+| code_read | 读文件片段（可带 ref） |
 | file_symbols | 列文件里的符号 |
 | git_authors | 贡献者统计 |
 | hotspots | 热点文件（churn） |
+| worktree | 分支全貌（tip/日期/是否被占用）+ 现有 worktree 列表 |
+| checkout | 切换当前分析的分支（隔离 worktree 模拟，不碰被分析的仓库） |
 
 ## 分享 + 会话改名（2026-12-28）
 
@@ -100,15 +102,38 @@ gitchat/
 ## 安全边界
 
 - **模型不能传任意路径** —— git 工具只接受 `repos.py` 白名单里的 repo_id。
-- **只跑只读 git 命令** —— 没有 checkout / commit / push / reset。
+- **只跑只读 git 命令** —— 没有 commit / push / reset。
+  `checkout` 只改 gitchat 自己建的隔离 worktree 的 HEAD 指针，
+  **不改被分析的仓库**（详见下节）。
 - **token 鉴权** —— 所有 /api/* 要 `X-GitChat-Token` header 或 `?token=`。
   token **必须由环境变量 `GITCHAT_TOKEN` 提供**，代码里没有默认值 ——
   服务跑在公网，源码进公开仓后写死的 token 等于把钥匙挂在门口。
 - **被分析的仓库不进本仓** —— 本仓只登记"要分析哪个仓库"，不登记仓库内容。
 
+## 按分支分析（worktree / checkout）
+
+gitchat 能看任意分支，但**绝不碰被分析的仓库**。做法是在 gitchat 自己的
+`data/worktrees/<仓库>/analysis` 建一个**隔离 worktree**：
+
+| 手段 | 作用 | 为什么 |
+|---|---|---|
+| `--no-checkout` | 建 worktree 时不拷文件 | 实测 30009 个文件 = 363MB；no-checkout 只要 **4KB**。gitchat 本来就用 `git show <ref>:<path>` 读文件，不看工作区 |
+| `--detach` | 不占分支名 | 主仓库 checkout 在哪个分支都不受影响 |
+| `symbolic-ref HEAD` | 改 HEAD 指针切分支 | 普通 `git checkout` 会把文件全拷出来；symbolic-ref 只改指针 |
+
+**主仓库的分支、脏文件、现有 worktree 全部不受影响。** 实测：E2E 走完一轮
+checkout，主仓分支不变、脏文件 0、worktree 数 +1。
+
+看别的分支有两种方式：
+
+- **单次查询** —— 工具里带 `ref="main"`（git_log / code_grep / code_read 支持），不改任何状态
+- **连续查询** —— 先 `checkout` 切分支，后续调用不带 ref 就以该分支为准
+
+`GITCHAT_WORKTREES_ROOT` 可改 worktree 根目录（默认本仓 `data/worktrees`）。
+
 ## 在新机器上装
 
-**一条命令**（脚本会拉三个仓、装依赖、冒烟测试）：
+一条命令（脚本会拉三个仓、装依赖、冒烟测试）：
 
 ```bash
 git clone https://github.com/notfresh/gitchat.git
