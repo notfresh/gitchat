@@ -207,13 +207,48 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 export RAGBOOK_DIR=/path/to/rag-on-book
 export KERNEL_DIR=/path/to/minimal-agent-v2
 
-# 4. 起服务
+# 4. 登录态密钥（**两个应用必须一致**，共用一份 users.db）
+export SECRET_KEY='<随机长字符串>'
+
+# 5. 起服务
 .venv/bin/python3 server.py          # 默认 :84，端口用 GITCHAT_PORT 改
 ```
 
 ```bash
 curl -H "X-GitChat-Token: $GITCHAT_TOKEN" http://127.0.0.1:84/healthz
 ```
+
+## 用户 + 登录
+
+会话按用户隔离。**用户表跟 rag-on-book 共用一份**（`RAGBOOK_USERS_DB_PATH`
+指到 rag-on-book 的 `data/users.db`），所以两个系统同一套账号。
+
+| | 普通用户 | admin |
+|---|---|---|
+| 看到自己的会话 | ✓ | ✓ |
+| 看到别人的会话 | ✗ | ✓ |
+| 看到**无归属**的存量会话 | ✗ | ✓ |
+| 开自己的对话 | ✓ | ✓ |
+| 延续无归属的对话 | ✗ | ✓ |
+| 删别人的会话 | ✗ | ✓ |
+| 建/删用户 | ✗ | ✓ |
+
+- **user_id 从 1 开始；0 是「无归属」哨兵** —— 存量会话全是 0。
+- admin 的会话列表显示**全部**，每行带归属徽章（用户名 / 未归属）。
+- **主 token 直通当 admin** —— `GITCHAT_TOKEN` 对就免登录。
+
+首次部署建 admin：
+
+```bash
+ADMIN_PASSWORD='<你的密码>' python3 -c "
+import sys; sys.path.insert(0, '$RAGBOOK_DIR')
+import users; users.ensure_admin()"
+```
+
+不设 `ADMIN_PASSWORD` 就随机生成并打印一次（只打印这一次）。
+
+**API**：`POST /api/login` · `POST /api/logout` · `GET /api/me` ·
+`GET /api/users` · `POST /api/users` · `DELETE /api/users/<id>`（后三个只有 admin 能用）
 
 ## 注册要分析的仓库
 
