@@ -131,6 +131,37 @@ checkout，主仓分支不变、脏文件 0、worktree 数 +1。
 
 `GITCHAT_WORKTREES_ROOT` 可改 worktree 根目录（默认本仓 `data/worktrees`）。
 
+## 右栏：分支选择 + 项目级缓存（2026-12-29）
+
+右栏顶部「分析分支」是下拉框，选哪个分支，下面的统计就按哪个分支算。
+
+**分支存在会话上**（`sessions.branch`），不是全局 —— 两个用户开两个会话
+可能要分析不同分支，全局状态会打架。切换会话会带出该会话上次选的分支。
+
+**缓存按项目 × 分支分开存**：
+
+| 键 | 含义 |
+|---|---|
+| `repo_id` | 哪个仓库 |
+| `ref` | 哪个分支（空串 = 跟 HEAD 走） |
+| `HEAD sha` | 拉了新代码自动失效 |
+| `kind` | overview / changes / branchlist |
+
+所以**切到没算过的分支要冷启动一次**（hermes-agent-plus 的 main 分支
+8.3 万个提交，要 16 秒），之后这个分支就有自己的缓存了（毫秒级）。
+
+**手动刷新**：右栏 ⟳ 按钮 = 清掉这个仓库这个分支的缓存并重算。
+
+```
+GET  /api/repo-info?repo=<id>&ref=<分支>&refresh=1   # 加 refresh=1 就是强制重算
+GET  /api/branches?repo=<id>&q=<关键词>              # 分支名列表（q = 子串搜索）
+POST /api/cache {repo, ref}                          # 清缓存（ref 留空 = 清该仓库全部）
+GET/POST /api/sessions/<sid>/branch                  # 会话分支读写
+```
+
+**分支列表默认不含 `upstream/*`** —— hermes-agent-plus 有 3616 个 upstream
+分支，全列出来没法用；本地 + origin 只有 18 个。要搜上游分支用 `?q=`。
+
 ## 在新机器上装
 
 一条命令（脚本会拉三个仓、装依赖、冒烟测试）：
