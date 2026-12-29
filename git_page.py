@@ -324,7 +324,22 @@ textarea#q::placeholder{color:var(--fg-faint)}
 }
 .send:hover{opacity:.88}
 .send:disabled{opacity:.45;cursor:wait}
-.hint{max-width:820px;margin:7px auto 0;font-size:11px;color:var(--fg-faint);display:flex;justify-content:space-between;gap:10px}
+.hint{max-width:820px;margin:7px auto 0;font-size:11px;color:var(--fg-faint);display:flex;justify-content:space-between;gap:10px;align-items:center}
+
+/* ---- 联网搜索开关（跟 DeepSeek 聊天里的「深度搜索」一个位置） ---- */
+.web-toggle{display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none;
+  padding:3px 9px;border-radius:var(--radius-sm);border:1px solid var(--line);
+  color:var(--fg-faint);font-size:11.5px;line-height:1.4}
+.web-toggle:hover{border-color:var(--accent-line);color:var(--fg-dim)}
+.web-toggle input{position:absolute;opacity:0;width:0;height:0}
+/* 未勾选时的圆点 —— 勾上后变成金色实心 */
+.web-dot{width:8px;height:8px;border-radius:50%;border:1.5px solid var(--fg-faint);
+  transition:background .15s,border-color .15s;flex:0 0 auto}
+.web-toggle input:checked ~ .web-dot{background:var(--accent);border-color:var(--accent)}
+.web-toggle input:checked ~ span:last-child{color:var(--accent)}
+/* 键盘可达：focus 时圈出来（鼠标点击看不出来） */
+.web-toggle input:focus-visible ~ .web-dot{box-shadow:0 0 0 3px var(--accent-soft)}
+.web-toggle input:checked + .web-dot{background:var(--accent);border-color:var(--accent)}
 
 /* 抽屉里/窄屏才出现的元素（桌面端隐藏） */
 .drawer-only{display:none}
@@ -416,7 +431,10 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
   .ev{flex-wrap:wrap; gap:4px 8px}
   .ev .ti{flex:1 1 100%; white-space:normal; word-break:break-all}
   .ev .detail{flex:1 1 100%; white-space:normal; word-break:break-all}
-  .hint span:last-child{display:none}
+  /* 窄屏隐藏快捷键提示 —— **必须是直接子元素**（.hint > span）。
+     写成 `.hint span:last-child` 会连「联网搜索」开关里的文字 span 一起
+     干掉（它也是它父元素 label 的 last-child）→ 开关只剩一个点。 */
+  .hint > span:last-child{display:none}
 }
 
 /* 520 以下：更窄的机型 */
@@ -496,7 +514,16 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
           <textarea id="q" placeholder="问：这个项目是怎么演化成今天这样的？" onkeydown="onKey(event)"></textarea>
           <button class="send" id="btn" onclick="send()">发送</button>
         </div>
-        <div class="hint"><span id="hintLeft"></span><span>Enter 发送 · Shift+Enter 换行</span></div>
+        <div class="hint">
+          <label class="web-toggle" title="勾上后这次回答会联网搜索（跟 DeepSeek 聊天里的「深度搜索」一个位置）">
+            <input type="checkbox" id="webSearch">
+            <span class="web-dot"></span>
+            <span>联网搜索</span>
+          </label>
+          <span class="spacer"></span>
+          <span id="hintLeft"></span>
+          <span>Enter 发送 · Shift+Enter 换行</span>
+        </div>
       </div>
     </div>
   </div>
@@ -924,7 +951,9 @@ async function send() {
   box.scrollTop = box.scrollHeight;
   try {
     const d = await api('api/ask', {method: 'POST', body: {
-      query: text, session_id: SID, repo: REPO, task_id: CURRENT_TASK
+      query: text, session_id: SID, repo: REPO, task_id: CURRENT_TASK,
+      // 联网搜索开关 —— 本次请求生效
+      web_search: document.getElementById('webSearch').checked,
     }});
     SID = d.session_id;
     const ev = evidenceHtml(d.evidence || []);

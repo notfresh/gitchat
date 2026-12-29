@@ -54,6 +54,7 @@ import tool_runner                    # noqa: E402
 import git_data                       # noqa: E402
 import git_cache                      # noqa: E402
 import git_tools                      # noqa: E402  # import 即注册 11 个 git 工具
+import web_search                     # noqa: E402  # import 即注册 2 个联网搜索工具
 import repos as repos_mod            # noqa: E402
 import web as session_mod             # noqa: E402  # rag-on-book 的会话层（复用）
 import users as users_mod             # noqa: E402  # rag-on-book 的用户层（复用，同一份 users.db）
@@ -173,7 +174,9 @@ def healthz():
         "ok": True,
         "kernel": "minimal-agent-v2",
         "model": MODEL,
-        "tools": list(git_tools.GIT_TOOL_NAMES),
+        "tools": list(git_tools.GIT_TOOL_NAMES) + list(web_search.WEB_TOOL_NAMES),
+        "git_tools": list(git_tools.GIT_TOOL_NAMES),
+        "web_tools": list(web_search.WEB_TOOL_NAMES),
         "repos": [r["id"] for r in repos_mod.list_repos()],
         "db": session_mod.DB_PATH,
     })
@@ -412,13 +415,26 @@ def api_share_delete(token):
     return jsonify({"ok": True}) if ok else (jsonify({"error": "分享不存在或已撤销"}), 404)
 
 
-def _system_prompt(repo_id: str) -> str:
+def _system_prompt(repo_id: str, web_enabled: bool = False) -> str:
     try:
         m = repos_mod.get_repo(repo_id)
         display = m.get("display", repo_id)
         desc = m.get("description", "")
     except Exception:
         display, desc = repo_id, ""
+    web_tools = ""
+    if web_enabled:
+        web_tools = """
+- web_search：搜索互联网（DeepSeek Search API）
+- web_fetch：抓取某个网页的正文（配合 web_search 的 url 用）
+"""
+    web_rules = ""
+    if web_enabled:
+        web_rules = """
+7. **联网信息要标来源** —— web_search 返回的每条结果都有 url，引用时写出来。
+   联网搜到的内容跟仓库里的 git 证据是**两种来源**，要分开说清楚。
+   仓库里能查到的优先用 git 工具查 —— git 证据比网页二手信息可靠。
+"""
     return f"""你是「{display}」的代码考古搭子，用 git 历史回答「这个项目是怎么变成今天这样的」。
 
 当前分析的仓库：{display}{('（' + desc + '）') if desc else ''}
@@ -433,7 +449,7 @@ def _system_prompt(repo_id: str) -> str:
 - file_symbols：列文件里的符号
 - git_authors：贡献者统计
 - hotspots：热点文件（改动最频繁 = 核心或设计不稳）
-- list_repos / switch_repo：查看或切换仓库
+- list_repos / switch_repo：查看或切换仓库{web_tools}
 
 回答规则：
 1. **先查后答**。每个结论都要有工具返回的证据（sha / 文件路径 / 行号），引用时写出来。
@@ -444,7 +460,26 @@ def _system_prompt(repo_id: str) -> str:
 6. **控制工具调用次数**：最多 6 次工具调用就够回答一个问题了。
    一次调用拿回的信息往往够用，不要为"更全面"反复调同一个工具。
    工具调用到一半就该开始写答案 —— 先给结论，再补证据。
-7. 回答用中文，结构清晰。长度与问题匹配，不要为了显得全而堆砌。"""
+7. 回答用中文，结构清晰。长度与问题匹配，不要为了显得全而堆砌。{web_rules}"""
+
+
+def _build_tools(web_enabled: bool, stop_signal=None) -> ToolRunner:
+    """本次请求的工具执行器 —— **按需**加不加联网搜索工具。
+
+    这是"联网搜索开关"的唯一实现点（Q2 命名单元）：
+    - web_enabled=False → 工具表里**没有** web_search / web_fetch
+      （不是注册了再拦，是压根不发 schema 给 LLM —— 模型看不到就不会乱调，
+       省 token 也省一次往返）
+    - web_enabled=True  → 两个联网工具加进来
+
+    白名单是 per-instance 的（内核 ToolRunner.allowed_tools），
+    并发请求各用各的，互不影响。
+    """
+    allowed = list(git_tools.GIT_TOOL_NAMES)
+    if web_enabled:
+        allowed += list(web_search.WEB_TOOL_NAMES)
+    return ToolRunner(verbose=False, stop_signal=stop_signal,
+                      allowed_tools=allowed)
 
 
 def _finalize_without_tools(llm, messages: list[dict], system_prompt: str) -> str:
@@ -539,6 +574,10 @@ def api_ask():
     sid = session_mod.get_or_create_session(sid_in, book=repo_id, user_id=user["id"])
     git_tools.set_current_repo(repo_id)
 
+    # 联网搜索开关 —— 前端勾选框传 web_search:true/false。
+    # **本次请求生效**，不影响别的会话、别的用户。
+    web_enabled = bool(data.get("web_search"))
+
     history = [
         {"role": m["role"], "content": m["content"]}
         for m in session_mod.get_messages(sid)
@@ -561,7 +600,7 @@ def api_ask():
     try:
         loop = ConversationLoop(
             llm=_llm(),
-            tools=ToolRunner(verbose=False, stop_signal=task.stop_signal),
+            tools=_build_tools(web_enabled, stop_signal=task.stop_signal),
             controller=LoopController(max_turns=MAX_TURNS, verbose=False,
                                       stop_signal=task.stop_signal),
             max_context_tokens=100000,
@@ -571,7 +610,7 @@ def api_ask():
         )
         result = loop.run(
             query,
-            system_prompt=_system_prompt(repo_id),
+            system_prompt=_system_prompt(repo_id, web_enabled=web_enabled),
             initial_messages=history,
         )
     except Exception as e:
@@ -584,7 +623,7 @@ def api_ask():
 
     # 撞了轮数上限 → 补一次"只总结、不再查"的调用（不动内核，宿主侧兜底）。
     if result.get("exit_reason") in ("max_turns_reached", "budget_exhausted"):
-        sys_prompt = _system_prompt(repo_id)
+        sys_prompt = _system_prompt(repo_id, web_enabled=web_enabled)
         forced = _finalize_without_tools(_llm(), result.get("messages") or [], sys_prompt)
         if forced and not forced.startswith("（内核撞了"):
             answer = forced
