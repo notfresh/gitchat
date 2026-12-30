@@ -98,44 +98,7 @@ button{cursor:pointer;background:none;border:none}
 .um-btn:disabled{opacity:.4;cursor:not-allowed}
 .um-empty{padding:14px 12px;color:var(--fg-faint);font-size:12.5px;text-align:center}
 
-/* ---- 分享列表弹窗（我的分享 / 广场） ---- */
-/* 复用 um-modal 的遮罩+卡片骨架，宽度放宽（列表项有标题+作者+时间+按钮） */
-.sh-modal{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.55);
-  display:flex;align-items:center;justify-content:center;padding:16px}
-.sh-modal[hidden]{display:none}
-.sh-card{width:min(620px,94vw);max-height:86vh;overflow:auto;background:var(--surface);
-  border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px 20px;
-  box-shadow:0 20px 60px rgba(0,0,0,.5)}
-.sh-head{display:flex;align-items:center;margin-bottom:4px}
-.sh-title{font-size:15px;font-weight:600}
-.sh-head .spacer{flex:1}
-.sh-x{background:none;border:none;color:var(--fg-faint);font-size:16px;cursor:pointer;
-  padding:2px 6px;border-radius:5px}
-.sh-x:hover{background:var(--surface-2);color:var(--fg)}
-.sh-sub{font-size:12px;color:var(--fg-faint);margin-bottom:12px}
-/* 一条分享 */
-.sh-item{display:flex;align-items:center;gap:10px;padding:10px 12px;
-  border:1px solid var(--line-soft);border-radius:var(--radius-sm);margin-bottom:8px;
-  background:var(--surface-2)}
-.sh-main{flex:1;min-width:0}
-.sh-t{font-size:13.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sh-m{font-size:11.5px;color:var(--fg-faint);margin-top:3px;
-  display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.sh-m .tag{padding:0 5px;border-radius:4px;background:var(--surface-3);
-  border:1px solid var(--line);font-size:10.5px}
-.sh-m .tag.revoked{background:transparent;color:var(--fg-faint);
-  border-color:var(--line);text-decoration:line-through}
-/* 打开分享页 */
-.sh-open{font-size:12px;padding:4px 11px;cursor:pointer;border-radius:5px;
-  background:none;border:1px solid var(--line);color:var(--fg-dim);white-space:nowrap}
-.sh-open:hover{border-color:var(--accent-line);color:var(--accent)}
-/* 取消分享（危险操作 —— hover 变红，不是金色） */
-.sh-revoke{font-size:12px;padding:4px 11px;cursor:pointer;border-radius:5px;
-  background:none;border:1px solid var(--line);color:var(--fg-dim);white-space:nowrap}
-.sh-revoke:hover{border-color:var(--danger);color:var(--danger)}
-.sh-revoke:disabled{opacity:.4;cursor:not-allowed}
-.sh-empty{padding:30px 12px;color:var(--fg-faint);font-size:13px;text-align:center}
-.sh-err{color:var(--danger);font-size:12px;padding:8px 0}
+
 .um-form{border-top:1px solid var(--line-soft);padding-top:14px}
 .um-sub{font-size:12.5px;color:var(--fg-dim);margin-bottom:9px}
 .um-form input[type=text],.um-form input[type=password]{width:100%;margin-bottom:9px;
@@ -178,10 +141,12 @@ button{cursor:pointer;background:none;border:none}
 .sess-item .t>div:first-child{display:flex;align-items:center;min-width:0}
 
 /* ---- 布局 ---- */
-.app{display:grid;grid-template-columns:240px 1fr 300px;height:100vh}
+/* minmax(0,1fr) 而不是 1fr —— 1fr 轨道的最小尺寸是 auto（= min-content），
+   顶栏内容的 min-content 宽度（按钮不换行）会把轨道撑得比视口宽，整页横向溢出。 */
+.app{display:grid;grid-template-columns:240px minmax(0,1fr) 300px;height:100vh}
 /* 1180 以下：两列（左栏 + 主区）。右栏改成抽屉（见下面 .side-right 的规则），
    不能 display:none —— 否则手机用户完全看不到仓库速览。 */
-@media(max-width:1180px){.app{grid-template-columns:210px 1fr}}
+@media(max-width:1180px){.app{grid-template-columns:210px minmax(0,1fr)}}
 
 /* ---- 顶栏 ---- */
 .topbar{
@@ -229,6 +194,32 @@ button{cursor:pointer;background:none;border:none}
 .side-head{padding:10px 12px;border-bottom:1px solid var(--line-soft);display:flex;align-items:center;gap:8px}
 .side-head h3{margin:0;font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--fg-faint);font-weight:600}
 .side-list{flex:1;overflow-y:auto;padding:6px}
+
+/* ---- 左栏导航（会话 / 广场 / 我的分享） ---- */
+/* 广场和「我的分享」是列表型内容 —— 跟会话列表放一起，
+   顶栏留给操作型的东西（切仓库/新对话/账号）。 */
+.side-nav{display:flex;gap:4px;padding:8px 6px 6px;border-bottom:1px solid var(--line-soft)}
+.nav-item{
+  flex:1;min-width:0;
+  display:flex;align-items:center;justify-content:center;gap:4px;
+  padding:6px 4px;font-size:12px;cursor:pointer;
+  background:none;border:1px solid transparent;border-radius:var(--radius-sm);
+  color:var(--fg-dim);white-space:nowrap;overflow:hidden;
+}
+.nav-item .ni-ic{font-size:12px;line-height:1;flex-shrink:0}
+.nav-item:hover{background:var(--surface-2);color:var(--fg)}
+.nav-item.active{background:var(--accent-soft);color:var(--accent);
+  border-color:var(--accent-line);font-weight:600}
+/* 窄屏三个按钮挤不下 —— 收成图标（文字藏起来，title 保留） */
+@media(max-width:820px){
+  .side-nav{padding:7px 6px 6px}
+  .nav-item{flex:0 0 auto;padding:6px 10px}
+}
+/* 手机上左栏是 270px 的抽屉 —— 三个文字按钮放得下，
+   反而是 emoji 图标更难懂（💬✦🔗 谁都猜不到是什么）。藏图标留文字。 */
+@media(max-width:820px){
+  .nav-item .ni-ic{display:none}
+}
 /* 会话行 —— 跟 rag-on-book 的 .sess-item 同一套：
    左缘 2px 强调条表示选中，右侧 ✎/🗑 hover 才出现 */
 .sess-item{
@@ -255,7 +246,35 @@ button{cursor:pointer;background:none;border:none}
   padding:2px 4px;font-size:13px;border-radius:4px;line-height:1;
 }
 .sess-item .ops button:hover{color:var(--fg);background:var(--surface-3)}
+/* 左栏的分享行 —— 复用会话行样式（.sess-item），只加两个小差别：
+   整行可点打开；已取消的变淡。 */
+.sh-row{cursor:pointer}
+.sh-row.revoked{opacity:.55}
+.sh-row.revoked .t>div:first-child{text-decoration:line-through}
 .empty-hint{padding:18px 12px;color:var(--fg-faint);font-size:12px;text-align:center}
+
+/* ---- 空状态引导卡 ---- */
+/* 新对话时中间那片空白（满屏 370px+）本来什么都没 ——
+   放张引导卡，顺便把「广场」推到第一次用的人眼前。 */
+.welcome{max-width:520px;margin:6vh auto 0;padding:0 20px;text-align:center}
+.w-title{font-size:20px;font-weight:650;color:var(--fg);margin-bottom:8px}
+.w-sub{font-size:13px;color:var(--fg-dim);margin-bottom:20px;line-height:1.6}
+.w-eg{display:flex;flex-direction:column;gap:8px;align-items:stretch}
+.w-chip{
+  padding:9px 14px;font-size:12.5px;cursor:pointer;text-align:left;
+  background:var(--surface);color:var(--fg-dim);
+  border:1px solid var(--line);border-radius:var(--radius-sm);
+}
+.w-chip:hover{border-color:var(--accent-line);color:var(--accent);background:var(--surface-2)}
+.w-foot{margin-top:22px;padding-top:16px;border-top:1px solid var(--line-soft)}
+.w-link{background:none;border:none;color:var(--fg-faint);font-size:12.5px;cursor:pointer;
+  padding:4px 8px;border-radius:5px}
+.w-link:hover{color:var(--accent);background:var(--surface-2)}
+@media(max-width:520px){
+  .welcome{margin:4vh auto 0}
+  .w-title{font-size:17px}
+  .w-chip{font-size:12px;padding:8px 11px}
+}
 
 /* ---- 中栏 ---- */
 .main{display:flex;flex-direction:column;overflow:hidden}
@@ -527,13 +546,16 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
    注意：媒体查询里改 grid-template-columns 必须把基础规则的选择器
    一起写全，否则列数切不掉 —— rag-on-book 踩过这个坑。 */
 @media(max-width:820px){
-  .app{grid-template-columns:1fr; grid-template-rows:auto 1fr}
+  /* minmax(0,1fr) 而不是 1fr —— 1fr 的轨道最小尺寸是 auto（= min-content），
+     顶栏内容的 min-content 宽度（按钮不换行）会把轨道撑到 409px > 390px，
+     整页跟着横向溢出。minmax(0,1fr) 允许轨道收缩到容器宽度。 */
+  .app{grid-template-columns:minmax(0,1fr); grid-template-rows:auto 1fr}
   /* 顶栏占第 1 行，主区第 2 行。
      必须显式指定 row —— .side-left 变 position:fixed 后脱离 grid 流，
      grid 会自己少算一行，主区被挤到第 2 行（上面留一大块空白）。
      rag-on-book 踩过同款坑（它的 .sidebar 用 grid-column:1 兜住）。 */
-  .topbar{grid-row:1; grid-column:1}
-  .main{grid-row:2; grid-column:1}
+  .topbar{grid-row:1; grid-column:1; min-width:0}
+  .main{grid-row:2; grid-column:1; min-width:0}
   .side-left{
     position:fixed; top:0; bottom:0; left:0; width:270px; z-index:35;
     transform:translateX(-100%); transition:transform .22s;
@@ -551,7 +573,14 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
   .repo-meta{display:none}
   .brand{display:none}
   .sess-title{display:none}
+  /* 顶栏内容宽度不能超过视口 —— .app 是 grid，列宽 1fr 会被内容顶开。
+     min-width:0 让 flex 子项能真的收缩（不设的话 select/按钮的 min-content
+     宽度会把整行撑到 409px > 390px）。 */
+  .topbar > *{min-width:0}
   .repo-select{flex:1 1 auto; min-width:0; max-width:none; padding:5px 7px; font-size:13px}
+  /* 「仓库」按钮保留 —— 右栏在手机上是抽屉，分支选择在里面。
+     但它可以压缩：只留图标。 */
+  .info-btn{padding:5px 8px;font-size:12px}
   .drawer-only{display:block}
   .btn{padding:5px 9px; font-size:12px}
   /* 顶栏在手机上一行要放：☰ + 仓库选择器 + 账号 + 仓库 + 广场 + 新对话 ——
@@ -630,19 +659,6 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
   </div>
 </div>
 
-<!-- ===== 分享列表弹窗（我的分享 / 广场） ===== -->
-<div class="sh-modal" id="shareListModal" hidden>
-  <div class="sh-card">
-    <div class="sh-head">
-      <span class="sh-title" id="shListTitle">我的分享</span>
-      <span class="spacer"></span>
-      <button class="sh-x" onclick="closeShareList()" aria-label="关闭">✕</button>
-    </div>
-    <div class="sh-sub" id="shListSub"></div>
-    <div id="shListBody"><div class="sh-empty"><span class="spinner"></span> 加载中…</div></div>
-  </div>
-</div>
-
 <div class="app">
   <div class="topbar">
     <button class="menu-btn" onclick="toggleSidebar()" aria-label="会话列表">☰</button>
@@ -664,7 +680,7 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
       </div>
     </div>
     <button class="btn info-btn" onclick="toggleInfo()">仓库</button>
-    <button class="btn explore-btn" onclick="openExplore()" title="看别人分享的好内容">广场</button>
+    <button class="btn explore-btn" onclick="openExplore()" title="看别人分享的好内容">✦ 广场</button>
     <button class="btn" onclick="newSession()">新对话</button>
   </div>
 
@@ -672,6 +688,22 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
     <div class="side-head"><h3>会话</h3><span class="spacer"></span>
       <button class="btn drawer-only" onclick="toggleSidebar()" style="padding:3px 8px;font-size:12px">关闭</button>
     </div>
+
+    <!-- 左栏导航：会话 / 广场 / 我的分享。
+         广场和「我的分享」都是**列表型**内容，跟会话列表同构 —— 放左栏
+         比放顶栏合理（顶栏是操作区：切仓库/新对话/账号）。 -->
+    <div class="side-nav" id="sideNav">
+      <button class="nav-item active" data-view="sessions" onclick="switchView('sessions')">
+        <span class="ni-ic">💬</span><span>会话</span>
+      </button>
+      <button class="nav-item" data-view="explore" onclick="switchView('explore')">
+        <span class="ni-ic">✦</span><span>广场</span>
+      </button>
+      <button class="nav-item" data-view="mine" onclick="switchView('mine')">
+        <span class="ni-ic">🔗</span><span>我的分享</span>
+      </button>
+    </div>
+
     <div class="side-list" id="sessList"><div class="empty-hint">加载中…</div></div>
   </div>
 
@@ -951,6 +983,36 @@ async function onRepoChange(id) {
   BRANCHES = [];
   await loadRepoInfo(id);
   await loadSessions();
+  showWelcome();
+}
+
+// ===== 空状态引导卡 =====
+// 新对话时中间那一片空白（370px+ 满屏）本来什么都没 —— 放张引导卡，
+// 顺便把「广场」这个入口推到第一次用的人眼前。
+function showWelcome() {
+  const inner = document.getElementById('msgsInner');
+  if (!inner) return;
+  if (inner.querySelector('.welcome')) return;      // 已经有了就不重复画
+  if (inner.innerHTML.trim() !== '') return;        // 有消息就不画
+  inner.innerHTML = `<div class="welcome">
+    <div class="w-title">代码考古</div>
+    <div class="w-sub">问一个关于这个仓库「怎么变成今天这样的」的问题</div>
+    <div class="w-eg">
+      <button class="w-chip" onclick="askExample('这个仓库最早是怎么搭起来的？')">这个仓库最早是怎么搭起来的？</button>
+      <button class="w-chip" onclick="askExample('核心功能是哪几个提交引入的？')">核心功能是哪几个提交引入的？</button>
+      <button class="w-chip" onclick="askExample('哪些文件改动最频繁？')">哪些文件改动最频繁？</button>
+    </div>
+    <div class="w-foot">
+      <button class="w-link" onclick="openExplore()">✦ 去广场看看别人分享的</button>
+    </div>
+  </div>`;
+}
+
+// 示例问题 → 填进输入框并发送
+function askExample(q) {
+  const box = document.getElementById('q');
+  box.value = q;
+  send();
 }
 
 // ---- 分支选择（右栏） ----
@@ -1088,6 +1150,8 @@ function kv(k, v) {
 }
 
 async function loadSessions() {
+  // 广场/我的分享视图下，左栏那个容器装的是分享列表 —— 别把它冲掉
+  if (SIDE_VIEW && SIDE_VIEW !== 'sessions') return;
   try {
     const d = await api('api/sessions');
     SESSIONS = d.sessions || [];
@@ -1136,6 +1200,7 @@ async function delSession(ev, sid) {
     SID = null;
     document.getElementById('msgsInner').innerHTML = '';
     document.getElementById('sessTitle').textContent = '新对话';
+    showWelcome();
   }
   await loadSessions();
 }
@@ -1145,6 +1210,7 @@ async function newSession() {
     const d = await api('api/sessions', {method: 'POST', body: {repo: REPO}});
     SID = d.session_id;
     document.getElementById('msgsInner').innerHTML = '';
+    showWelcome();
     document.getElementById('sessTitle').textContent = '新对话';
     // 新会话 → 分支从头选（loadRepoInfo 会兜底成仓库 HEAD 分支）
     CUR_BRANCH = '';
@@ -1389,72 +1455,91 @@ function doCopyBtn(btn, text) {
 // ===== 我的分享 / 广场 =====
 // 「我的分享」= 我创建过的分享，可取消。
 // 「广场」= 别人分享的好内容，只读。
-// 两个列表共用一个弹窗（SHARE_MODE 决定标题、数据源、要不要撤销按钮）。
+// 两个都渲染在**左栏**（列表容器 #sessList），跟会话列表同构。
+// SHARE_MODE 决定要不要显示作者、要不要给撤销按钮。
 
 let SHARE_MODE = 'mine';
 
-function shareItemHtml(s, canRevoke) {
+// 左栏里的分享行 —— 侧栏只有 240px，整行可点打开，
+// 取消分享做成 hover 才出现的小 ×（跟会话行的 ✎/🗑 一个套路）。
+function shareRowHtml(s, canRevoke) {
   const when = s.created_at ? new Date(s.created_at * 1000).toLocaleString('zh-CN', {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
   }) : '';
-  const revoked = s.revoked ? ' revoked' : '';
   const label = s.label || s.book || '';
   const author = (SHARE_MODE === 'explore') ? (s.author_label || '未归属') : '';
-  return `<div class="sh-item">
-    <div class="sh-main">
-      <div class="sh-t" title="${esc(s.title || '')}">${esc(s.title || '未命名分享')}</div>
-      <div class="sh-m">
-        ${label ? `<span class="tag">${esc(label)}</span>` : ''}
-        ${author ? `<span>${esc(author)}</span>` : ''}
-        <span>${esc(when)}</span>
-        ${s.revoked ? '<span class="tag revoked">已取消</span>' : ''}
-      </div>
+  const meta = [label, author, when].filter(Boolean)
+    .map(x => `<span>${esc(x)}</span>`).join('');
+  return `<div class="sess-item sh-row${s.revoked ? ' revoked' : ''}"
+              onclick="openSharePage('${esc(s.token)}')" title="打开分享">
+    <div class="t">
+      <div>${esc(s.title || '未命名分享')}${s.revoked ? '<span class="owner-badge legacy">已取消</span>' : ''}</div>
+      <div class="m">${meta}</div>
     </div>
-    <button class="sh-open" onclick="openSharePage('${esc(s.token)}')">打开</button>
     ${canRevoke && !s.revoked
-      ? `<button class="sh-revoke" onclick="revokeShare('${esc(s.token)}', this)">取消分享</button>`
+      ? `<div class="ops">
+           <button onclick="event.stopPropagation();revokeShare('${esc(s.token)}', this)"
+                   title="取消分享" aria-label="取消分享">✕</button>
+         </div>`
       : ''}
   </div>`;
 }
 
-async function openShareList(mode) {
-  SHARE_MODE = mode;
-  const isMine = mode === 'mine';
-  // 账号菜单要收掉 —— 否则它会浮在新弹窗上面（z-index 比弹窗低，看着像穿帮）
+function openMyShares() {
   closeUserMenu();
-  document.getElementById('shListTitle').textContent = isMine ? '我的分享' : '广场';
-  document.getElementById('shListSub').textContent = isMine
-    ? '你分享出去的对话。取消后链接立即失效。'
-    : '别人分享的好内容。点「打开」看详情。';
-  document.getElementById('shareListModal').hidden = false;
-  const body = document.getElementById('shListBody');
-  body.innerHTML = '<div class="sh-empty"><span class="spinner"></span> 加载中…</div>';
+  switchView('mine');
+  openSidebarIfNarrow();
+}
+
+function openExplore() {
+  closeUserMenu();
+  switchView('explore');
+  openSidebarIfNarrow();
+}
+
+// 窄屏（≤820）左栏是抽屉 —— 切了视图得把抽屉拉开，否则用户点了没反应。
+function openSidebarIfNarrow() {
+  if (window.matchMedia('(max-width:820px)').matches) {
+    document.getElementById('sideLeft').classList.add('open');
+    document.getElementById('scrim').classList.add('open');
+  }
+}
+
+// ===== 左栏视图切换：会话 / 广场 / 我的分享 =====
+// 三种视图共用左栏那一个列表容器（#sessList）——
+// 广场和「我的分享」是列表型内容，跟会话列表同构。
+let SIDE_VIEW = 'sessions';
+
+async function switchView(view) {
+  SIDE_VIEW = view;
+  // 导航项高亮
+  for (const b of document.querySelectorAll('#sideNav .nav-item')) {
+    b.classList.toggle('active', b.dataset.view === view);
+  }
+  // 左栏标题跟着变
+  const head = document.querySelector('.side-left .side-head h3');
+  if (head) head.textContent = view === 'sessions' ? '会话'
+                          : view === 'explore' ? '广场' : '我的分享';
+  const box = document.getElementById('sessList');
+  if (view === 'sessions') {
+    await loadSessions();
+    return;
+  }
+  SHARE_MODE = view;           // 'explore' | 'mine'
+  box.innerHTML = '<div class="empty-hint"><span class="spinner"></span> 加载中…</div>';
   try {
-    const d = await api(isMine ? 'api/shares/mine' : 'api/shares/explore');
+    const d = await api(view === 'mine' ? 'api/shares/mine' : 'api/shares/explore');
     const list = d.shares || [];
     if (!list.length) {
-      body.innerHTML = `<div class="sh-empty">${isMine
+      box.innerHTML = `<div class="empty-hint">${view === 'mine'
         ? '你还没分享过对话<br>在回答右边点分享图标试试'
         : '广场还是空的<br>等别人分享吧'}</div>`;
       return;
     }
-    body.innerHTML = list.map(s => shareItemHtml(s, isMine)).join('');
+    box.innerHTML = list.map(s => shareRowHtml(s, view === 'mine')).join('');
   } catch (e) {
-    body.innerHTML = '<div class="sh-err">' + esc(e.message) + '</div>';
+    box.innerHTML = '<div class="err">' + esc(e.message) + '</div>';
   }
-}
-
-function openMyShares() {
-  closeUserMenu();
-  openShareList('mine');
-}
-
-function openExplore() {
-  openShareList('explore');
-}
-
-function closeShareList() {
-  document.getElementById('shareListModal').hidden = true;
 }
 
 // 打开分享页 —— 新标签页，链接本身就是凭证
@@ -1468,18 +1553,31 @@ async function revokeShare(token, btn) {
   if (btn) btn.disabled = true;
   try {
     await api('api/share/' + token, {method: 'DELETE'});
-    // 原地把这行标成已取消，不用整个列表重载
-    const item = btn ? btn.closest('.sh-item') : null;
+    // 原地把这行标成已取消，不用整个列表重载。
+    // 两种行结构都要处理：左栏的 .sh-row（会话行样式）和弹窗的 .sh-item。
+    const item = btn ? (btn.closest('.sh-row') || btn.closest('.sh-item')) : null;
     if (item) {
       btn.remove();
-      const meta = item.querySelector('.sh-m');
-      if (meta && !meta.querySelector('.tag.revoked')) {
-        const t = document.createElement('span');
-        t.className = 'tag revoked';
-        t.textContent = '已取消';
-        meta.appendChild(t);
+      if (item.classList.contains('sh-row')) {
+        // 左栏行：标题后面加「已取消」徽章 + 整行变淡
+        const title = item.querySelector('.t > div');
+        if (title && !title.querySelector('.owner-badge')) {
+          const t = document.createElement('span');
+          t.className = 'owner-badge legacy';
+          t.textContent = '已取消';
+          title.appendChild(t);
+        }
+      } else {
+        const meta = item.querySelector('.sh-m');
+        if (meta && !meta.querySelector('.tag.revoked')) {
+          const t = document.createElement('span');
+          t.className = 'tag revoked';
+          t.textContent = '已取消';
+          meta.appendChild(t);
+        }
       }
       item.style.opacity = '.55';
+      item.classList.add('revoked');
     }
   } catch (e) {
     alert(e.message);
