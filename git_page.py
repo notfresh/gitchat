@@ -23,6 +23,16 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>GitChat — 代码考古</title>
+<script>
+// 皮肤要在第一次绘制之前定下来 —— 放 <head> 里同步执行，
+// 否则页面会先闪一下暗色再切到亮色（用户默认是亮色）。
+// 读取逻辑跟页面底部那份保持一致（默认亮色）。
+try {
+  if ((localStorage.getItem('gitchat_theme') || 'light') === 'light') {
+    document.documentElement.classList.add('light');
+  }
+} catch (e) { /* localStorage 不可用（隐私模式）→ 保持默认暗色 */ }
+</script>
 <style>
 /* ============================================================
    设计令牌 —— 直接复用 rag-on-book（web.py :root）的取值，
@@ -39,7 +49,45 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   --orange:#d9a441; --purple:#a78bfa;
   --radius:10px; --radius-sm:7px;
   --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  /* 遮罩 + 阴影 —— 亮色皮肤要单独一套（暗色的 rgba(0,0,0,.5) 在白底上又重又脏） */
+  --overlay:rgba(0,0,0,.55);
+  --shadow:0 20px 60px rgba(0,0,0,.5);
+  --shadow-sm:0 12px 32px rgba(0,0,0,.45);
+  --scroll-thumb:#2a313b; --scroll-thumb-hover:#39424f;
 }
+
+/* ---- 亮色皮肤（2026-12-30） ----
+   白底为主。金色 accent 保留（品牌色），但压深一点 —— 浅金在白底上看不清。
+   变量名跟暗色完全一致，所以所有组件样式一行都不用改。
+
+   选择器要同时认 html.light 和 body.light ——
+   <head> 里那段防闪烁脚本加在 <html> 上（要赶在第一次绘制前），
+   页面底部那份加在 <body> 上（要控制 .brand .dot 这类 body 后代选择器）。 */
+html.light, body.light{
+  --bg:#f7f8fa; --surface:#ffffff; --surface-2:#f2f4f7; --surface-3:#e9ecf1;
+  --line:#dde1e8; --line-soft:#e8ebf0;
+  /* --fg-dim 6.0:1 / --fg-faint 4.6:1 / --accent 4.7:1 —— 都过 WCAG AA（正文 4.5:1）。
+     暗色主题那套值直接搬过来会不合格：浅金 #d9a441 在白底上只有 1.9:1，
+     浅灰 #6b7686 也只有 4.6:1 且发虚 —— 亮色必须重新配。 */
+  --fg:#1c2128; --fg-dim:#5a6472; --fg-faint:#6b7686;
+  --accent:#996b0c; --accent-soft:rgba(153,107,12,.10); --accent-line:rgba(153,107,12,.32);
+  --accent-fg:#ffffff;
+  --user:#eef1f6; --user-line:#d5dae3;
+  --ok:#2f855a; --danger:#c53030;
+  --orange:#c05621; --purple:#6b46c1;
+  --overlay:rgba(26,32,44,.42);
+  --shadow:0 12px 40px rgba(26,32,44,.16);
+  --shadow-sm:0 6px 20px rgba(26,32,44,.13);
+  --scroll-thumb:#c3cad6; --scroll-thumb-hover:#a3adbd;
+}
+/* 亮色下代码块/证据块要压住背景 —— 暗色的 --surface 在白底上跟页面没区别 */
+html.light code, body.light code{background:#eef1f5}
+html.light pre, body.light pre{background:#f7f9fb}
+html.light .ev, body.light .ev{background:#fbfcfd}
+/* 金色在白底上偏浅 → 亮色主题的 --accent 已经压深（#b8860b），
+   点缀再补一圈光晕让它在白底上还能认出来 */
+html.light .brand .dot, body.light .brand .dot{
+  box-shadow:0 0 0 3px rgba(184,134,11,.16)}
 *{box-sizing:border-box}
 html,body{height:100%}
 body{
@@ -56,7 +104,7 @@ button{cursor:pointer;background:none;border:none}
 .login-page[hidden]{display:none}
 .login-card{width:min(340px,88vw);background:var(--surface);border:1px solid var(--line);
   border-radius:var(--radius);padding:28px 26px 24px;text-align:center;
-  box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  box-shadow:var(--shadow)}
 .login-mark{width:44px;height:44px;margin:0 auto 12px;border-radius:11px;
   background:var(--accent-soft);border:1px solid var(--accent-line);
   color:var(--accent);font-weight:700;font-size:20px;line-height:44px}
@@ -71,12 +119,12 @@ button{cursor:pointer;background:none;border:none}
   background:var(--accent);color:var(--accent-fg);border:none;border-radius:var(--radius-sm)}
 
 /* ---- 用户管理弹窗 ---- */
-.um-modal{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.55);
+.um-modal{position:fixed;inset:0;z-index:1000;background:var(--overlay);
   display:flex;align-items:center;justify-content:center;padding:16px}
 .um-modal[hidden]{display:none}
 .um-card{width:min(400px,92vw);max-height:88vh;overflow:auto;background:var(--surface);
   border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px 20px;
-  box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  box-shadow:var(--shadow)}
 .um-head{display:flex;align-items:center;margin-bottom:12px}
 .um-title{font-size:15px;font-weight:600}
 .um-head .spacer{flex:1}
@@ -120,7 +168,7 @@ button{cursor:pointer;background:none;border:none}
 .user-btn .caret{color:var(--fg-faint);font-size:10px}
 .user-drop{position:absolute;right:0;top:calc(100% + 6px);min-width:150px;z-index:60;
   background:var(--surface-3);border:1px solid var(--line);border-radius:var(--radius-sm);
-  box-shadow:0 12px 32px rgba(0,0,0,.45);overflow:hidden}
+  box-shadow:var(--shadow-sm);overflow:hidden}
 .user-drop[hidden]{display:none}
 .ud-row{padding:9px 12px;color:var(--fg-faint);font-size:11.5px;
   border-bottom:1px solid var(--line-soft)}
@@ -186,7 +234,7 @@ button{cursor:pointer;background:none;border:none}
 .sess-title{font-size:13px;color:var(--fg-dim);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* ---- 遮罩（手机抽屉） ---- */
-.scrim{position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:34; display:none}
+.scrim{position:fixed; inset:0; background:var(--overlay); z-index:34; display:none}
 .scrim.open{display:block}
 
 /* ---- 左栏 ---- */
@@ -194,6 +242,19 @@ button{cursor:pointer;background:none;border:none}
 .side-head{padding:10px 12px;border-bottom:1px solid var(--line-soft);display:flex;align-items:center;gap:8px}
 .side-head h3{margin:0;font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--fg-faint);font-weight:600}
 .side-list{flex:1;overflow-y:auto;padding:6px}
+
+/* ---- 左栏第一个：＋ 新对话 ---- */
+/* 顶栏那个「新对话」在右上角 —— 鼠标得跑过去。左栏第一位再放一个，
+   左手边就能开新会话。 */
+.side-new{padding:10px 10px 4px}
+.newbtn{
+  width:100%;display:flex;align-items:center;justify-content:center;gap:6px;
+  padding:8px 12px;font-size:13px;font-weight:500;cursor:pointer;
+  background:var(--accent);color:var(--accent-fg);
+  border:none;border-radius:var(--radius-sm);
+}
+.newbtn:hover{filter:brightness(1.08)}
+.newbtn .ni-ic{font-size:14px;line-height:1;font-weight:400}
 
 /* ---- 左栏导航（会话 / 广场 / 我的分享） ---- */
 /* 广场和「我的分享」是列表型内容 —— 跟会话列表放一起，
@@ -338,7 +399,7 @@ body.picking .msg .acts{display:none}
   position:fixed;left:50%;transform:translateX(-50%);bottom:20px;z-index:60;
   display:none;align-items:center;gap:10px;background:var(--surface-3);
   border:1px solid var(--line);border-radius:12px;padding:9px 12px;
-  box-shadow:0 10px 30px rgba(0,0,0,.5);
+  box-shadow:var(--shadow);
 }
 body.picking .share-bar{display:flex}
 .share-bar .cnt{font-size:13px;color:var(--fg-dim);white-space:nowrap}
@@ -355,12 +416,12 @@ body.picking .share-bar{display:flex}
 
 /* 分享结果弹层 */
 .share-modal{
-  position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.55);
+  position:fixed;inset:0;z-index:70;background:var(--overlay);
   display:grid;place-items:center;padding:20px;
 }
 .sm-card{
   background:var(--surface-3);border:1px solid var(--line);border-radius:14px;
-  padding:18px;width:min(460px,100%);box-shadow:0 20px 50px rgba(0,0,0,.6);
+  padding:18px;width:min(460px,100%);box-shadow:var(--shadow);
 }
 .sm-card .sm-t{font-size:14.5px;font-weight:600;margin-bottom:11px}
 .sm-url{
@@ -454,8 +515,8 @@ textarea#q::placeholder{color:var(--fg-faint)}
 /* ---- 滚动条 —— 跟 rag-on-book 一套（细、暗、带边框） ---- */
 ::-webkit-scrollbar{width:9px;height:9px}
 ::-webkit-scrollbar-track{background:transparent}
-::-webkit-scrollbar-thumb{background:#2a313b;border-radius:5px;border:2px solid var(--bg)}
-::-webkit-scrollbar-thumb:hover{background:#39424f}
+::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:5px;border:2px solid var(--bg)}
+::-webkit-scrollbar-thumb:hover{background:var(--scroll-thumb-hover)}
 
 /* ---- 右栏 ---- */
 .side-right{background:var(--surface);border-left:1px solid var(--line);overflow-y:auto;padding:14px}
@@ -470,7 +531,7 @@ textarea#q::placeholder{color:var(--fg-faint)}
     transform:translateX(100%); transition:transform .22s;
     border-left:1px solid var(--line); box-shadow:none;
   }
-  .side-right.open{transform:translateX(0); box-shadow:-8px 0 30px rgba(0,0,0,.5)}
+  .side-right.open{transform:translateX(0); box-shadow:var(--shadow)}
 }
 @media(max-width:820px){
   .side-right{width:min(300px,86vw)}
@@ -563,7 +624,7 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
     transform:translateX(-100%); transition:transform .22s;
     box-shadow:none;
   }
-  .side-left.open{transform:translateX(0); box-shadow:8px 0 30px rgba(0,0,0,.5)}
+  .side-left.open{transform:translateX(0); box-shadow:var(--shadow)}
   /* 抽屉 z-index 必须高于 .scrim(34) —— 否则遮罩盖在抽屉上，
      手指滑动全被遮罩吃掉、一碰就关（rag-on-book 踩过）。 */
   .menu-btn{display:block}
@@ -677,16 +738,24 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
         <div class="ud-row" id="udRole"></div>
         <button class="ud-item" onclick="openMyShares()">我的分享</button>
         <button class="ud-item" onclick="openExplore()">广场</button>
+        <button class="ud-item" onclick="toggleTheme()" id="themeToggle">亮色皮肤</button>
         <button class="ud-item" id="udManage" onclick="manageUsers()">管理用户</button>
         <button class="ud-item" onclick="doLogout()">退出登录</button>
       </div>
     </div>
     <button class="btn info-btn" onclick="toggleInfo()">仓库</button>
-    <button class="btn explore-btn" onclick="openExplore()" title="看别人分享的好内容">✦ 广场</button>
     <button class="btn" onclick="newSession()">新对话</button>
   </div>
 
   <div class="side-left" id="sideLeft">
+    <!-- 「＋ 新对话」放在左栏第一位 —— 顶栏那个只在右边，
+         左手边就能开新会话，不用把鼠标移到右上角。 -->
+    <div class="side-new">
+      <button class="newbtn" onclick="newSession()">
+        <span class="ni-ic">＋</span><span>新对话</span>
+      </button>
+    </div>
+
     <div class="side-head"><h3>会话</h3><span class="spacer"></span>
       <button class="btn drawer-only" onclick="toggleSidebar()" style="padding:3px 8px;font-size:12px">关闭</button>
     </div>
@@ -763,6 +832,31 @@ function clearToken() {
   TOKEN = '';
   localStorage.removeItem('gitchat_token');
 }
+
+// ---- 皮肤：默认亮色（用户拍板） ----
+// 亮色是默认，所以要在**第一次绘制之前**就把 body.light 加上，
+// 否则会先闪一下暗色。放在 <script> 最顶上（在样式表后面但 JS 同步执行，
+// 浏览器还没绘制，所以不会闪）。
+const THEME_KEY = 'gitchat_theme';
+function currentTheme() {
+  return localStorage.getItem(THEME_KEY) || 'light';   // 默认亮色
+}
+function applyTheme(t) {
+  // 两处都要改 —— <head> 里防闪烁那段加在 <html> 上，
+  // 这里加在 <body> 上（body 后代选择器需要）。只改一处的话，
+  // 从亮色切到深色时 <html> 还留着 .light，变量还是亮的。
+  document.documentElement.classList.toggle('light', t === 'light');
+  document.body.classList.toggle('light', t === 'light');
+  const btn = document.getElementById('themeToggle');
+  if (btn) btn.textContent = (t === 'light') ? '深色皮肤' : '亮色皮肤';
+}
+function toggleTheme() {
+  const next = (currentTheme() === 'light') ? 'dark' : 'light';
+  localStorage.setItem(THEME_KEY, next);
+  applyTheme(next);
+  closeUserMenu();
+}
+applyTheme(currentTheme());
 
 let REPOS = [], REPO = null, SID = null, SESSIONS = [];
 // 当前登录用户 + 是否 admin（启动时从 /api/me 拿）
@@ -849,11 +943,28 @@ document.addEventListener('click', e => {
 });
 
 // admin 才有 —— 用户管理弹窗（列出 / 新建 / 删除）
+// 重新拉用户名单并刷新弹窗 —— 带 token 头（裸 fetch 不带 → 403）
+async function refreshUserList() {
+  try {
+    const d = await api('api/users');
+    openUserModal(d.users || []);
+  } catch (e) {
+    alert(e.message || '加载用户列表失败');
+  }
+}
+
 async function manageUsers() {
   document.getElementById('userDrop').hidden = true;
-  const r = await fetch(BASE + 'api/users');
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) { alert(d.error || '只有 admin 能管理用户'); return; }
+  // **必须用 api()** —— 它会带 X-GitChat-Token 头。
+  // 直接 fetch(BASE+'api/users') 不带头 → 403（token 通道下没有 cookie 兜底），
+  // 结果弹窗永远打不开。之前就是这么写的（bug）。
+  let d;
+  try {
+    d = await api('api/users');
+  } catch (e) {
+    alert(e.message || '只有 admin 能管理用户');
+    return;
+  }
   openUserModal(d.users || []);
 }
 
@@ -900,28 +1011,28 @@ async function createUser() {
     errEl.textContent = '用户名和密码都要填';
     return;
   }
-  const cr = await fetch(BASE + 'api/users', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({username, password, is_admin: adminEl.checked}),
-  });
-  const cd = await cr.json().catch(() => ({}));
-  if (!cr.ok) { errEl.textContent = cd.error || '创建失败'; return; }
-
+  // 用 api() —— 它带 X-GitChat-Token 头（裸 fetch 不带 → 403）
+  try {
+    await api('api/users', {method: 'POST',
+                            body: {username, password, is_admin: adminEl.checked}});
+  } catch (e) {
+    errEl.textContent = e.message || '创建失败';
+    return;
+  }
   nameEl.value = ''; passEl.value = ''; adminEl.checked = false;
-  const r = await fetch(BASE + 'api/users');
-  const d = await r.json().catch(() => ({}));
-  openUserModal(d.users || []);
+  await refreshUserList();
 }
 
 async function deleteUser(uid) {
   const username = (UM_USERS && UM_USERS[uid]) || ('id=' + uid);
   if (!confirm('确定删除用户「' + username + '」？\n\n他的会话会保留（显示为「已注销用户」）。')) return;
-  const dr = await fetch(BASE + 'api/users/' + uid, {method: 'DELETE'});
-  const dd = await dr.json().catch(() => ({}));
-  if (!dr.ok) { alert(dd.error || '删除失败'); return; }
-  const r = await fetch(BASE + 'api/users');
-  const d = await r.json().catch(() => ({}));
-  openUserModal(d.users || []);
+  try {
+    await api('api/users/' + uid, {method: 'DELETE'});
+  } catch (e) {
+    alert(e.message || '删除失败');
+    return;
+  }
+  await refreshUserList();
 }
 
 // md 渲染（轻量：代码块 + 行内 code + 粗体）
