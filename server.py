@@ -348,12 +348,120 @@ def api_session(sid):
     })
 
 
+def _session_repo(sid: str | None) -> str:
+    """会话绑着的仓库 id（gitchat 复用 book 字段存 repo_id）。"""
+    if not sid:
+        return ""
+    try:
+        return session_mod.get_session_book(sid) or ""
+    except Exception:
+        return ""
+
+
+def _branch_exists(repo_id: str, branch: str) -> bool:
+    """分支在不在这个仓库里（含 upstream/*）。"""
+    if not branch:
+        return True
+    try:
+        path = repos_mod.repo_path(repo_id)
+    except repos_mod.RepoNotFound:
+        return False
+    names = git_data.list_branch_names(path, query=branch,
+                                       include_upstream=True, limit=2000)
+    return branch in set(names)
+
+
+def _default_branch(repo_id: str) -> str:
+    """仓库的默认分支（origin/HEAD 指向的那个）。
+
+    没有 origin/HEAD 时退回磁盘 HEAD —— 那也不改硬盘，只是读一下状态。
+    """
+    try:
+        path = repos_mod.repo_path(repo_id)
+    except repos_mod.RepoNotFound:
+        return ""
+    try:
+        out = git_data._run(path, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        name = (out or "").strip()
+        if name:
+            return name
+    except Exception:
+        pass
+    try:
+        return git_data._run(path, ["rev-parse", "--abbrev-ref", "HEAD"]).strip()
+    except Exception:
+        return ""
+
+
+def _resolve_branch(repo_id: str, user_id: int, sid: str | None,
+                    explicit: str = "") -> tuple[str, str]:
+    """决定这次用哪个分支。返回 (branch, 来源)。
+
+    优先级（高 → 低）：
+      1. explicit  —— 请求里显式传的（URL 参数 / 前端这次的选择）
+      2. 会话分支  —— sessions.branch（同一会话内记住的）
+      3. 用户偏好  —— user_prefs（上次在这个仓库选的，跨会话带出来）
+      4. 仓库默认  —— origin/HEAD
+
+    **全程不碰硬盘上的分支** —— 分支只是读操作的目标（git show <ref>:<path>），
+    被分析的仓库始终停在它自己的 HEAD 上。
+    """
+    explicit = (explicit or "").strip()
+    if explicit:
+        return explicit, "explicit"
+
+    if sid:
+        sess_branch = (session_mod.get_session_branch(sid) or "").strip()
+        if sess_branch:
+            return sess_branch, "session"
+
+    pref = session_mod.get_user_pref_branch(user_id, repo_id)
+    if pref:
+        return pref, "user_pref"
+
+    return _default_branch(repo_id), "default"
+
+
+@app.route("/api/user-prefs/branch", methods=["GET", "POST"])
+def api_user_pref_branch():
+    """用户级分支偏好（跨会话带出分支）。
+
+    GET  ?repo=<id>          → {"branch": "<上次选的分支>"}
+    POST {"repo":"<id>","branch":"<分支>"}  → 记下（空串 = 清掉偏好）
+
+    跟会话分支分开存：会话分支是「这次会话分析哪个分支」，
+    用户偏好是「我上次在这个仓库选了哪个」—— 新会话默认带出后者。
+    """
+    user = users_mod.effective_user()
+    if not user:
+        return jsonify({"error": "请先登录"}), 401
+
+    if request.method == "GET":
+        repo_id = (request.args.get("repo") or "").strip()
+        return jsonify({"repo": repo_id,
+                        "branch": session_mod.get_user_pref_branch(user["id"], repo_id)})
+
+    data = session_mod._parse_json_body()
+    repo_id = (data.get("repo") or "").strip()
+    branch = (data.get("branch") or "").strip()
+    if not repo_id:
+        return jsonify({"error": "缺少 repo 参数"}), 400
+    try:
+        repos_mod.get_repo(repo_id)
+    except repos_mod.RepoNotFound:
+        return jsonify({"error": f"仓库不在白名单里: {repo_id}"}), 400
+    if branch and not _branch_exists(repo_id, branch):
+        return jsonify({"error": f"分支不存在: {branch}"}), 400
+    session_mod.set_user_pref_branch(user["id"], repo_id, branch)
+    return jsonify({"ok": True, "repo": repo_id, "branch": branch})
+
+
 @app.route("/api/sessions/<sid>/branch", methods=["GET", "POST"])
 def api_session_branch(sid):
     """会话当前分析的分支。
 
     GET  → 返回 {"branch": "<分支>"}
-    POST → {"branch": "<分支>"} 设成新的（空串 = 跟 HEAD 走）
+    POST → {"branch": "<分支>", "repo": "<仓库>"} 设成新的（空串 = 跟 HEAD 走）
 
     权限跟其他会话操作一致：本人或 admin。
     """
@@ -374,17 +482,24 @@ def api_session_branch(sid):
     branch = (data.get("branch") or "").strip()
     # 分支必须真的存在 —— 别存个查不到的名字进来
     if branch:
-        repo_id = data.get("repo") or ""
+        repo_id = (data.get("repo") or "").strip()
+        if not repo_id:
+            # 会话本身绑着仓库（gitchat 用 book 字段存 repo_id）
+            repo_id = _session_repo(sid) or ""
+        if not repo_id:
+            return jsonify({"error": "缺少 repo 参数"}), 400
         try:
-            path = repos_mod.repo_path(repo_id)
+            repos_mod.get_repo(repo_id)
         except repos_mod.RepoNotFound:
             return jsonify({"error": f"仓库不在白名单里: {repo_id}"}), 400
-        if branch not in set(git_data.list_branch_names(path, query=branch,
-                                                         include_upstream=True,
-                                                         limit=2000)):
+        if not _branch_exists(repo_id, branch):
             return jsonify({"error": f"分支不存在: {branch}"}), 400
     if not session_mod.set_session_branch(sid, branch):
         return jsonify({"error": "会话不存在"}), 404
+    # 用户级偏好一起更新 —— 下次开新会话还能带出来（用户拍板：1.做）
+    repo_id = (data.get("repo") or "").strip() or _session_repo(sid) or ""
+    if repo_id:
+        session_mod.set_user_pref_branch(user["id"], repo_id, branch)
     return jsonify({"ok": True, "session_id": sid, "branch": branch})
 
 
@@ -744,13 +859,14 @@ def api_ask():
     sid = session_mod.get_or_create_session(sid_in, book=repo_id, user_id=user["id"])
     git_tools.set_current_repo(repo_id)
 
-    # 当前分析的分支 —— 来自会话（右栏下拉框选的）。
-    # 优先级：本次请求显式传的 branch > 会话里存的 branch > 空（跟 HEAD 走）。
-    branch = (data.get("branch") or "").strip()
-    if branch:
-        session_mod.set_session_branch(sid, branch)
-    else:
-        branch = session_mod.get_session_branch(sid)
+    # 当前分析的分支 —— 分三层（用户拍板：URL > 会话 > 用户偏好 > 仓库默认）。
+    # **分支只是读操作的目标**（git show <ref>:<path>），不是硬盘上的 current branch。
+    explicit_branch = (data.get("branch") or "").strip()
+    branch, branch_source = _resolve_branch(repo_id, user["id"], sid, explicit_branch)
+    if explicit_branch:
+        # 显式指定的分支 —— 存进会话和用户偏好（用户拍板：2.存）
+        session_mod.set_session_branch(sid, explicit_branch)
+        session_mod.set_user_pref_branch(user["id"], repo_id, explicit_branch)
     git_tools.set_current_branch(branch)
 
     # 联网搜索开关 —— 前端勾选框传 web_search:true/false。
@@ -811,6 +927,14 @@ def api_ask():
 
     evidence = _extract_evidence(result.get("messages") or [])
 
+    # 模型自己调了 checkout → 把分支记下来。
+    # 不回写的话，下一句问话又回到旧分支（模型看到的上下文和用户以为的不一致）。
+    final_branch = git_tools.get_current_branch()
+    if final_branch and final_branch != branch:
+        session_mod.set_session_branch(sid, final_branch)
+        session_mod.set_user_pref_branch(user["id"], repo_id, final_branch)
+        branch = final_branch
+
     session_mod.add_message(sid, "user", query)
     session_mod.add_message(sid, "assistant", answer, hits=evidence, llm_ms=llm_ms)
     session_mod.auto_title_if_new(sid, query)
@@ -820,6 +944,8 @@ def api_ask():
         "answer": answer,
         "evidence": evidence,
         "repo": repo_id,
+        "branch": branch,
+        "branch_source": branch_source,
         "llm_ms": llm_ms,
         "agent_stats": {
             "api_calls": result.get("api_calls", 0),

@@ -497,7 +497,9 @@ textarea#q::placeholder{color:var(--fg-faint)}
 
 /* ---- 分支选择（右栏） ---- */
 /* 三个控件排一行：下拉框 + 刷新按钮 + 缓存状态。窄了会换行。 */
-.branch-bar{display:flex;align-items:center;gap:6px;margin-bottom:8px}
+.branch-bar{display:flex;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap}
+/* 提示这行字：分析分支 ≠ 硬盘上的当前分支（用户会以为切换会动工作区） */
+.branch-note{flex-basis:100%;font-size:10.5px;color:var(--fg-faint);line-height:1.5}
 .branch-bar select{
   flex:1;min-width:0;
   background:var(--surface-2);color:var(--fg);border:1px solid var(--line);
@@ -965,12 +967,27 @@ async function init() {
     sel.innerHTML = '<option>没有可用仓库</option>';
     return;
   }
-  const urlRepo = new URLSearchParams(location.search).get('repo');
+  // URL 参数：?repo=xxx&branch=yyy —— 直接跳到指定的仓库和分支。
+  // 优先级：URL repo > localStorage 里上次用的仓库 > 第一个仓库。
+  const params = new URLSearchParams(location.search);
+  const urlRepo = params.get('repo');
+  const urlBranch = (params.get('branch') || '').trim();
   const saved = localStorage.getItem('gitchat_repo');
   REPO = (urlRepo && REPOS.find(r => r.id === urlRepo)?.id)
        || (saved && REPOS.find(r => r.id === saved)?.id)
        || REPOS[0].id;
   sel.innerHTML = REPOS.map(r => `<option value="${esc(r.id)}"${r.id === REPO ? ' selected' : ''}>${esc(r.display || r.id)}</option>`).join('');
+  // URL 指定的分支 —— 优先级最高，会被存进会话和用户偏好（用户拍板：2.存）
+  if (urlBranch) {
+    CUR_BRANCH = urlBranch;
+    try {
+      await fetch(BASE + 'api/user-prefs/branch', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-GitChat-Token': TOKEN},
+        body: JSON.stringify({branch: urlBranch, repo: REPO})
+      });
+    } catch (e) { /* 存不进去也照样跳过去 */ }
+  }
   await onRepoChange(REPO);
 }
 
@@ -979,7 +996,10 @@ async function onRepoChange(id) {
   localStorage.setItem('gitchat_repo', id);
   const m = REPOS.find(r => r.id === id) || {};
   document.getElementById('repoMeta').textContent = m.description || '';
-  CUR_BRANCH = '';      // 换仓 → 分支重来（分支是跟着仓库走的）
+  // 换仓 → 分支重来（分支是跟着仓库走的）
+  // 但如果 URL 刚指定了分支，那个分支优先。
+  const urlBranch = (new URLSearchParams(location.search).get('branch') || '').trim();
+  if (!urlBranch) CUR_BRANCH = '';
   BRANCHES = [];
   await loadRepoInfo(id);
   await loadSessions();
@@ -1030,7 +1050,8 @@ async function loadBranches(repo, q) {
   return d.branches || [];
 }
 
-// 换分支：存到会话 → 重载右栏（统计按新分支重算）
+// 换分支：存到会话 + 用户偏好 → 重载右栏（统计按新分支重算）
+// 两处都存：会话内记住（sessions.branch），跨会话也带出来（user_prefs）。
 async function setBranch(branch) {
   CUR_BRANCH = branch || '';
   if (SID) {
@@ -1042,7 +1063,25 @@ async function setBranch(branch) {
       });
     } catch (e) { /* 存不进去不阻塞显示 */ }
   }
+  // 用户级偏好（跨会话带出）—— 失败也不阻塞
+  try {
+    await fetch(BASE + 'api/user-prefs/branch', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-GitChat-Token': TOKEN},
+      body: JSON.stringify({branch: CUR_BRANCH, repo: REPO})
+    });
+  } catch (e) { /* 同上 */ }
   await loadRepoInfo(REPO);
+}
+
+// 读用户级偏好（这个仓库上次选的分支）。失败返回空串。
+async function loadUserPrefBranch(repo) {
+  try {
+    const r = await fetch(BASE + 'api/user-prefs/branch?repo=' + encodeURIComponent(repo),
+                          {headers: {'X-GitChat-Token': TOKEN}});
+    const d = await r.json();
+    return (d && d.branch) || '';
+  } catch (e) { return ''; }
 }
 
 // 手动刷新：清掉这个仓库这份 ref 的缓存 → 重算
@@ -1065,13 +1104,16 @@ function branchBarHtml(current) {
   const opts = BRANCHES.map(b =>
     `<option value="${esc(b)}"${b === current ? ' selected' : ''}>${esc(b)}</option>`
   ).join('');
+  // 明确告诉用户：这个分支只是**分析目标**，不改硬盘上仓库的当前分支。
+  // 用户分不清"分析分支"和"仓库当前分支"的时候，会以为切换会动到工作区。
   return `<div class="branch-bar">
-    <select id="branchSel" onchange="setBranch(this.value)" title="选择要分析的分支">
+    <select id="branchSel" onchange="setBranch(this.value)" title="选择要分析的分支（只读，不改仓库工作区）">
       ${opts || '<option value="">（加载中…）</option>'}
     </select>
     <button class="icon-btn" id="btnRefresh" onclick="refreshRepoInfo()" title="清缓存并重新统计" aria-label="刷新">
       <i>⟳</i>
     </button>
+    <div class="branch-note">只读分析目标 · 不改硬盘上的分支</div>
   </div>`;
 }
 
@@ -1079,6 +1121,12 @@ async function loadRepoInfo(id) {
   const box = document.getElementById('sideRightBody');
   box.innerHTML = '<div class="empty-hint"><span class="spinner"></span> 读取仓库…</div>';
   try {
+    // 分支还没定 → 先问后端：这个仓库上次选的是哪个分支（用户偏好）。
+    // 没有就用仓库默认分支（origin/HEAD）——跟后端 _resolve_branch 同一套优先级。
+    if (!CUR_BRANCH) {
+      const pref = await loadUserPrefBranch(id);
+      if (pref) CUR_BRANCH = pref;
+    }
     // 分支列表和统计并行拉 —— 两个都要等，不如一起
     const [infoR, brR] = await Promise.all([
       fetch(BASE + 'api/repo-info?repo=' + encodeURIComponent(id)
@@ -1091,11 +1139,11 @@ async function loadRepoInfo(id) {
     if (!infoR.ok) throw new Error(d.error || 'HTTP ' + infoR.status);
     BRANCHES = brR;
 
-    // 还没选分支 → 用仓库 HEAD 所在分支兜底（原来是"跟 HEAD 走"的语义，
-    // 现在变成一个明确的分支名，用户看得见、也存得住）。
+    // 还是没有 → 用仓库默认分支兜底（origin/HEAD）。
     // 注意：**不要**在这里 reload —— 当前这份统计就是 HEAD 的，等价。
     if (!CUR_BRANCH && d.current_branch) {
       CUR_BRANCH = d.current_branch;
+      // 存进会话和用户偏好 —— 下次开新会话还带着（用户拍板：1.做 / 2.存）
       if (SID) {
         try {
           await fetch(BASE + 'api/sessions/' + encodeURIComponent(SID) + '/branch', {
@@ -1105,6 +1153,13 @@ async function loadRepoInfo(id) {
           });
         } catch (e) { /* 忽略 */ }
       }
+      try {
+        await fetch(BASE + 'api/user-prefs/branch', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', 'X-GitChat-Token': TOKEN},
+          body: JSON.stringify({branch: CUR_BRANCH, repo: REPO})
+        });
+      } catch (e) { /* 忽略 */ }
     }
 
     let h = '';
@@ -1212,7 +1267,8 @@ async function newSession() {
     document.getElementById('msgsInner').innerHTML = '';
     showWelcome();
     document.getElementById('sessTitle').textContent = '新对话';
-    // 新会话 → 分支从头选（loadRepoInfo 会兜底成仓库 HEAD 分支）
+    // 新会话 → 分支重置。loadRepoInfo 会按优先级补上：
+    //   用户偏好（这个仓库上次选的）→ 仓库默认分支。
     CUR_BRANCH = '';
     await loadSessions();
     if (REPO) await loadRepoInfo(REPO);
@@ -1228,7 +1284,8 @@ async function switchSession(id) {
     inner.innerHTML = (d.messages || []).map(m => renderMsg(m)).join('');
     const box = document.getElementById('msgs');
     box.scrollTop = box.scrollHeight;
-    // 换会话 → 换分支（分支是会话级的）
+    // 换会话 → 换分支。这个会话没记分支（老会话/别的用户的）→
+    // 留空让 loadRepoInfo 用用户偏好兜底。
     CUR_BRANCH = d.branch || '';
     await loadSessions();
     if (REPO) await loadRepoInfo(REPO);
@@ -1374,6 +1431,14 @@ async function send() {
       branch: CUR_BRANCH,
     }});
     SID = d.session_id;
+    // 模型自己 checkout 了 → 分支变了，同步到右栏下拉框。
+    // 不同步的话，界面显示的还是旧分支，但下一句问的却是新分支 —— 对不上。
+    if (d.branch && d.branch !== CUR_BRANCH) {
+      CUR_BRANCH = d.branch;
+      const sel = document.getElementById('branchSel');
+      if (sel) sel.value = CUR_BRANCH;
+      if (REPO) loadRepoInfo(REPO);   // 统计按新分支重算
+    }
     const ev = evidenceHtml(d.evidence || []);
     const stats = d.agent_stats || {};
     clearProgress();
