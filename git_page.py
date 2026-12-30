@@ -192,8 +192,19 @@ button{cursor:pointer;background:none;border:none}
 
 /* ---- 布局 ---- */
 /* minmax(0,1fr) 而不是 1fr —— 1fr 轨道的最小尺寸是 auto（= min-content），
-   顶栏内容的 min-content 宽度（按钮不换行）会把轨道撑得比视口宽，整页横向溢出。 */
-.app{display:grid;grid-template-columns:240px minmax(0,1fr) 300px;height:100vh}
+   顶栏内容的 min-content 宽度（按钮不换行）会把轨道撑得比视口宽，整页横向溢出。
+
+   **grid-template-rows 必须显式写** —— 不写的话两行都是隐式 auto，
+   grid 的 align-content:stretch 会把剩余空间平分给两行：
+   加载时内容少 → 顶栏那行被撑到 200px+，顶栏自己只画 48px，
+   剩下的全是空白，下面整块内容被推到半屏以下（用户截图的现象）。
+   auto 1fr = 顶栏按内容高，第二行吃掉剩余。 */
+.app{
+  display:grid;
+  grid-template-columns:240px minmax(0,1fr) 300px;
+  grid-template-rows:auto minmax(0,1fr);
+  height:100vh;
+}
 /* 1180 以下：两列（左栏 + 主区）。右栏改成抽屉（见下面 .side-right 的规则），
    不能 display:none —— 否则手机用户完全看不到仓库速览。 */
 @media(max-width:1180px){.app{grid-template-columns:210px minmax(0,1fr)}}
