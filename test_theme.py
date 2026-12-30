@@ -89,6 +89,27 @@ if "accent" in light_vals:
     r = ratio("#ffffff", light_vals["accent"])
     check(f"白字压 --accent 对比度 {r:.2f} ≥ 4.5", r >= 4.5)
 
+section("亮色用蓝色，不用金色")
+# 用户：「屎黄色好难看」—— 亮色主题的强调色必须是蓝的
+accent_hex = light_vals.get("accent", "")
+r_, g_, b_ = (int(accent_hex[i:i + 2], 16) for i in (1, 3, 5))
+check("亮色 accent 是蓝色（蓝分量最高）", b_ > r_ and b_ > g_,
+      f"accent={accent_hex} rgb=({r_},{g_},{b_})")
+check("亮色 accent 不是金色", accent_hex.lower() not in ("#d9a441", "#996b0c"))
+# 去掉注释后，亮色块里不该有任何金色
+no_comment = re.sub(r"/\*.*?\*/", "", light_block, flags=re.S)
+gold_left = re.findall(r"#d9a441|#996b0c|184,\s*134,\s*11|153,\s*107,\s*12|217,\s*164,\s*65",
+                       no_comment)
+check("亮色块里没有金色残留", not gold_left, f"残留={gold_left}")
+# brand 点的光晕也要跟着换
+glow = re.search(r"light \.brand \.dot[^{]*\{[^}]*box-shadow:[^;]*rgba\(([^)]*)\)",
+                  page)
+check("brand 点光晕是蓝色的",
+      glow is not None and "184, 134, 11" not in glow.group(1),
+      f"glow={glow.group(1) if glow else None}")
+# 暗色主题不受影响 —— 还是金的
+check("暗色主题还是金色（没被误改）", "--accent:#d9a441" in page)
+
 section("默认亮色 + 防闪烁")
 # 默认值必须是 light —— 但别写死字符串（写法会变），查语义
 m_def = re.search(r"currentTheme\(\)\s*\{(.*?)\}", page, re.S)

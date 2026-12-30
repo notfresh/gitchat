@@ -66,11 +66,14 @@ try {
 html.light, body.light{
   --bg:#f7f8fa; --surface:#ffffff; --surface-2:#f2f4f7; --surface-3:#e9ecf1;
   --line:#dde1e8; --line-soft:#e8ebf0;
-  /* --fg-dim 6.0:1 / --fg-faint 4.6:1 / --accent 4.7:1 —— 都过 WCAG AA（正文 4.5:1）。
+  /* --fg-dim 6.0:1 / --fg-faint 4.6:1 / --accent 6.7:1 —— 都过 WCAG AA（正文 4.5:1）。
      暗色主题那套值直接搬过来会不合格：浅金 #d9a441 在白底上只有 1.9:1，
-     浅灰 #6b7686 也只有 4.6:1 且发虚 —— 亮色必须重新配。 */
+     浅灰 #6b7686 也只有 4.6:1 且发虚 —— 亮色必须重新配。
+
+     亮色的强调色用**蓝**不用金（用户：「屎黄色好难看」）：
+     #1d4ed8 对白底 6.7:1，白字压它也是 6.7:1 —— 文字和按钮底两用都合格。 */
   --fg:#1c2128; --fg-dim:#5a6472; --fg-faint:#6b7686;
-  --accent:#996b0c; --accent-soft:rgba(153,107,12,.10); --accent-line:rgba(153,107,12,.32);
+  --accent:#1d4ed8; --accent-soft:rgba(29,78,216,.09); --accent-line:rgba(29,78,216,.30);
   --accent-fg:#ffffff;
   --user:#eef1f6; --user-line:#d5dae3;
   --ok:#2f855a; --danger:#c53030;
@@ -84,10 +87,9 @@ html.light, body.light{
 html.light code, body.light code{background:#eef1f5}
 html.light pre, body.light pre{background:#f7f9fb}
 html.light .ev, body.light .ev{background:#fbfcfd}
-/* 金色在白底上偏浅 → 亮色主题的 --accent 已经压深（#b8860b），
-   点缀再补一圈光晕让它在白底上还能认出来 */
+/* 品牌点在白底上要看得见 → 亮色主题补一圈蓝晕（暗色主题不需要） */
 html.light .brand .dot, body.light .brand .dot{
-  box-shadow:0 0 0 3px rgba(184,134,11,.16)}
+  box-shadow:0 0 0 3px rgba(29,78,216,.16)}
 *{box-sizing:border-box}
 html,body{height:100%}
 body{
@@ -328,9 +330,11 @@ button{cursor:pointer;background:none;border:none}
 }
 .w-chip:hover{border-color:var(--accent-line);color:var(--accent);background:var(--surface-2)}
 .w-foot{margin-top:22px;padding-top:16px;border-top:1px solid var(--line-soft)}
-.w-link{background:none;border:none;color:var(--fg-faint);font-size:12.5px;cursor:pointer;
+/* 这是引导卡里的行动入口（去广场）—— 用强调色，别灰着，
+   否则用户不知道那是个能点的东西 */
+.w-link{background:none;border:none;color:var(--accent);font-size:12.5px;cursor:pointer;
   padding:4px 8px;border-radius:5px}
-.w-link:hover{color:var(--accent);background:var(--surface-2)}
+.w-link:hover{background:var(--accent-soft)}
 @media(max-width:520px){
   .welcome{margin:4vh auto 0}
   .w-title{font-size:17px}
