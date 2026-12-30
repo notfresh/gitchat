@@ -338,10 +338,15 @@ def api_session(sid):
     msgs = session_mod.get_messages(sid)
     with session_mod._db() as c:
         row = c.execute("SELECT title FROM sessions WHERE id=?", (sid,)).fetchone()
+    # 收藏过的消息 id —— 前端渲染 ☆/★ 要用。
+    # **按当前用户查**，不是按会话主人查 —— admin 看别人的会话时，
+    # 标出来的是 admin 自己收藏的，不是原作者的。
+    fav_ids = sorted(session_mod.list_favorite_message_ids(int(user["id"])))
     return jsonify({
         "session_id": sid,
         "title": (row["title"] if row else "新对话"),
         "messages": msgs,
+        "favorite_ids": fav_ids,
         "user_id": owner,
         "owner_label": users_mod.owner_label(owner, users_mod.list_users()),
         "branch": session_mod.get_session_branch(sid),
@@ -688,6 +693,76 @@ def api_shares_explore():
                     "total": shares_mod.count_public()})
 
 
+# ===== 收藏（2026-12-30）=====
+# 收藏的是"一条消息"（工具栏里 点分享 旁边的 ☆ 按钮，一键收藏/取消）。
+# 存储在共享的 web_mod.favorites 表里，跟 sessions/messages 同库。
+# 权限规则跟分享一致：**只能收藏自己有权看的会话里的消息**。
+
+@app.route("/api/favorite", methods=["POST"])
+def api_favorite():
+    """POST /api/favorite {message_id, action?} → 收藏/取消收藏一条消息。
+
+    action 省略 = toggle（已收藏就取消，没收藏就加上）。
+    action="add" / action="remove" = 显式收藏 / 显式取消。
+
+    **不用 DELETE 带 body** —— 公网走 task101-portal 的代理，
+    那边的 WSGI 转发只对 POST/PUT/PATCH 读 body（proxied-gitchat.py 第 56 行），
+    DELETE 的 body 会被丢掉 → 请求体空 → 400。
+    （取消分享那个 DELETE 不带 body，所以没踩到。）
+    """
+    data = session_mod._parse_json_body()
+    mid = data.get("message_id")
+    try:
+        mid = int(mid)
+    except (TypeError, ValueError):
+        return jsonify({"error": "message_id 必须是整数"}), 400
+    action = (data.get("action") or "").strip().lower()
+
+    user = users_mod.effective_user()
+    if not user:
+        return jsonify({"error": "请先登录"}), 401
+
+    # 这条消息在哪个会话里 → 会话归属是谁
+    with session_mod._db() as c:
+        row = c.execute("SELECT session_id FROM messages WHERE id=?",
+                        (mid,)).fetchone()
+    if not row:
+        return jsonify({"error": "消息不存在"}), 404
+    owner = session_mod.get_session_owner(row["session_id"])
+    if owner is None:
+        return jsonify({"error": "消息不存在"}), 404
+    # 收藏别人的会话 = 越权（哪怕消息本身能看到）
+    if not users_mod.can_see_session(user, owner):
+        return jsonify({"error": "没有权限收藏这条消息"}), 403
+
+    uid = int(user["id"])
+    if action == "add":
+        if not session_mod.is_favorite(uid, mid):
+            session_mod.toggle_favorite(uid, mid)
+        on = True
+    elif action == "remove":
+        session_mod.unfavorite(uid, mid)
+        on = False
+    else:
+        on = session_mod.toggle_favorite(uid, mid)
+    return jsonify({"ok": True, "favorited": on, "message_id": mid})
+
+
+@app.route("/api/favorites")
+def api_favorites():
+    """GET /api/favorites → 我的收藏列表。
+
+    要登录。返回每条的 message_id / 摘要 / 所属会话 / 收藏时间。
+    """
+    user = users_mod.effective_user()
+    if not user:
+        return jsonify({"error": "请先登录"}), 401
+    rows = session_mod.list_favorites(int(user["id"]), limit=200)
+    for r in rows:
+        r["label"] = _repo_label(r.get("book") or "")
+    return jsonify({"favorites": rows, "count": len(rows)})
+
+
 def _system_prompt(repo_id: str, web_enabled: bool = False,
                    branch: str = "") -> str:
     try:
@@ -936,12 +1011,13 @@ def api_ask():
         branch = final_branch
 
     session_mod.add_message(sid, "user", query)
-    session_mod.add_message(sid, "assistant", answer, hits=evidence, llm_ms=llm_ms)
+    answer_msg_id = session_mod.add_message(sid, "assistant", answer, hits=evidence, llm_ms=llm_ms)
     session_mod.auto_title_if_new(sid, query)
 
     return jsonify({
         "session_id": sid,
         "answer": answer,
+        "answer_message_id": answer_msg_id,   # 收藏要用的 id
         "evidence": evidence,
         "repo": repo_id,
         "branch": branch,

@@ -325,6 +325,9 @@ button{cursor:pointer;background:none;border:none}
 .sh-row{cursor:pointer}
 .sh-row.revoked{opacity:.55}
 .sh-row.revoked .t>div:first-child{text-decoration:line-through}
+/* 从「我的收藏」跳过来时闪一下 —— 让用户知道落在哪条上 */
+@keyframes favflash{0%,100%{background:transparent}30%{background:var(--accent-soft)}}
+.msg.fav-flash{animation:favflash 1.4s ease-out;border-radius:var(--radius)}
 .empty-hint{padding:18px 12px;color:var(--fg-faint);font-size:12px;text-align:center}
 
 /* ---- 空状态引导卡 ---- */
@@ -385,7 +388,18 @@ button{cursor:pointer;background:none;border:none}
 .msg .acts .act:active{transform:scale(.94)}
 .msg .acts .act.ok{color:var(--accent)}
 .msg .acts .act.fail{color:var(--danger)}
+/* 收藏：未收藏是空心☆（淡灰），收藏了是实心★（强调色）。
+   svg 的 fill 默认 none —— .on 时改成 currentColor 实心。
+
+   ⚠️ 这三条必须放在 @media(hover:none) **之后**：
+   那条规则是 `.msg .acts .act{color:var(--fg-dim)}`，
+   在触摸设备（hover:none）上会把 .on 的强调色覆盖掉 ——
+   实心★还是灰的，看着像没收藏成功。
+   （同优先级时后写的赢） */
 @media (hover:none){.msg .acts .act{color:var(--fg-dim)}}
+.msg .acts .act.fav.on{color:var(--accent)}
+.msg .acts .act.fav.on svg{fill:currentColor}
+.msg .acts .act.fav:not(.on) svg{fill:none}
 
 /* ---------- 分享：选择模式（跟 rag-on-book 同一套） ---------- */
 .pick-dot{
@@ -752,6 +766,7 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
       <div class="user-drop" id="userDrop" hidden>
         <div class="ud-row" id="udRole"></div>
         <button class="ud-item" onclick="openMyShares()">我的分享</button>
+        <button class="ud-item" onclick="openMyFavorites()">我的收藏</button>
         <button class="ud-item" onclick="openExplore()">广场</button>
         <button class="ud-item" onclick="toggleTheme()" id="themeToggle">亮色皮肤</button>
         <button class="ud-item" id="udManage" onclick="manageUsers()">管理用户</button>
@@ -1406,6 +1421,9 @@ async function switchSession(id) {
     const d = await api('api/session/' + id);
     SID = id;
     document.getElementById('sessTitle').textContent = d.title || '新对话';
+    // 先填收藏状态，再渲染 —— 顺序反了的话星标会渲染成未收藏。
+    FAVORITES.clear();
+    for (const id2 of (d.favorite_ids || [])) FAVORITES.add(Number(id2));
     const inner = document.getElementById('msgsInner');
     inner.innerHTML = (d.messages || []).map(m => renderMsg(m)).join('');
     const box = document.getElementById('msgs');
@@ -1422,11 +1440,11 @@ async function switchSession(id) {
 function renderMsg(m) {
   const isUser = m.role === 'user';
   const raw = String(m.content || '');
-  return `<div class="msg ${isUser ? 'user' : 'assistant'}" data-raw="${esc(raw)}">
+  return `<div class="msg ${isUser ? 'user' : 'assistant'}" data-raw="${esc(raw)}" data-mid="${esc(m.id || '')}">
     <div class="content">
       <div class="who">${isUser ? '我' : 'GitChat'}</div>
       <div class="bubble">${md(raw)}</div>
-      ${isUser ? '' : buildActions(raw)}
+      ${isUser ? '' : buildActions(raw, m.id)}
       ${evidenceHtml(m.hits || [])}
     </div>
   </div>`;
@@ -1571,9 +1589,9 @@ async function send() {
     const stopped = stats.exit_reason === 'stopped_by_user';
     const ans = stopped ? '（已被你停止）' : (d.answer || '');
     inner.insertAdjacentHTML('beforeend',
-      `<div class="msg assistant" data-raw="${esc(ans)}"><div class="content">` +
+      `<div class="msg assistant" data-raw="${esc(ans)}" data-mid="${esc(d.answer_message_id || '')}"><div class="content">` +
       `<div class="who">GitChat</div><div class="bubble">${md(ans)}</div>` +
-      `${buildActions(ans)}${ev}` +
+      `${buildActions(ans, d.answer_message_id)}${ev}` +
       `<div class="hint"><span>${stats.tool_calls || 0} 次工具调用 · ${d.llm_ms || 0}ms</span></div>` +
       `</div></div>`);
     document.getElementById('sessTitle').textContent = text.slice(0, 24);
@@ -1589,16 +1607,50 @@ async function send() {
   }
 }
 
+// 点☆收藏/取消收藏 —— 服务端是 toggle，前端只管把返回的状态画出来。
+async function toggleFav(btn) {
+  const mid = Number(btn.dataset.mid);
+  if (!mid) { alert('这条消息没法收藏（缺少消息 id）'); return; }
+  btn.disabled = true;
+  try {
+    const d = await api('api/favorite', {method: 'POST', body: {message_id: mid}});
+    const on = !!d.favorited;
+    if (on) FAVORITES.add(mid); else FAVORITES.delete(mid);
+    // 同一会话里可能有同一条消息的多个 DOM 副本（刷新/切换）→ 全部同步
+    for (const b of document.querySelectorAll(`.act.fav[data-mid="${mid}"]`)) {
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.title = on ? '取消收藏' : '收藏';
+      b.setAttribute('aria-label', on ? '取消收藏' : '收藏');
+    }
+  } catch (e) {
+    alert(e.message || '收藏失败');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 // ===== 回答工具条（复制 / 分享）=====
 // 跟 rag-on-book 的 .msg .acts 同一套：29px 方按钮，SVG 图标。
 const ICON_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11.5" height="11.5" rx="2.6"/><path d="M5.6 15H5a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 5 3.5h8.5A1.5 1.5 0 0 1 15 5v.5"/></svg>';
 const ICON_OK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.6l4.6 4.5L19 7.4"/></svg>';
 const ICON_FAIL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7l10 10M17 7L7 17"/></svg>';
 const ICON_SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="17.6" cy="5.6" r="2.5"/><circle cx="6.4" cy="12" r="2.5"/><circle cx="17.6" cy="18.4" r="2.5"/><path d="M8.7 10.8l6.6-3.9M8.7 13.2l6.6 3.9"/></svg>';
+// 收藏：空心☆ / 实心★ —— 同一个图标换 fill，视觉上就是"未收藏/已收藏"
+const ICON_STAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.7l5.8-.8z"/></svg>';
 
-function buildActions(text) {
+// 收藏状态：message_id → 是否已收藏。
+// 从服务端拿（会话接口返回 favorite_ids），渲染时查这张表。
+const FAVORITES = new Set();
+
+function buildActions(text, msgId) {
   if (isTransient(text)) return '';
-  return `<div class="acts"><button class="act" type="button" data-act="copy" title="复制" aria-label="复制">${ICON_COPY}</button><button class="act" type="button" data-act="share" title="分享" aria-label="分享">${ICON_SHARE}</button></div>`;
+  const on = msgId != null && FAVORITES.has(Number(msgId));
+  const star = msgId == null ? '' :
+    `<button class="act fav${on ? ' on' : ''}" type="button" data-act="fav" data-mid="${esc(msgId)}"
+             title="${on ? '取消收藏' : '收藏'}" aria-label="${on ? '取消收藏' : '收藏'}"
+             aria-pressed="${on ? 'true' : 'false'}">${ICON_STAR}</button>`;
+  return `<div class="acts"><button class="act" type="button" data-act="copy" title="复制" aria-label="复制">${ICON_COPY}</button>${star}<button class="act" type="button" data-act="share" title="分享" aria-label="分享">${ICON_SHARE}</button></div>`;
 }
 
 // 占位/报错类消息不是"回答"，不该出现工具条
@@ -1682,6 +1734,12 @@ function openMyShares() {
   openSidebarIfNarrow();
 }
 
+function openMyFavorites() {
+  closeUserMenu();
+  switchView('favorites');
+  openSidebarIfNarrow();
+}
+
 function openExplore() {
   closeUserMenu();
   switchView('explore');
@@ -1696,29 +1754,36 @@ function openSidebarIfNarrow() {
   }
 }
 
-// ===== 左栏视图切换：会话 / 广场 / 我的分享 =====
-// 三种视图共用左栏那一个列表容器（#sessList）——
-// 广场和「我的分享」是列表型内容，跟会话列表同构。
+// ===== 左栏视图切换：会话 / 广场 / 我的分享 / 我的收藏 =====
+// 四种视图共用左栏那一个列表容器（#sessList）——
+// 广场、我的分享、我的收藏都是列表型内容，跟会话列表同构。
 let SIDE_VIEW = 'sessions';
+
+const SIDE_TITLES = {
+  sessions: '会话',
+  explore: '广场',
+  mine: '我的分享',
+  favorites: '我的收藏',
+};
 
 async function switchView(view) {
   SIDE_VIEW = view;
-  // 导航项高亮
+  // 导航项高亮（「我的收藏」不在导航里 —— 它从账号菜单进，不占左栏 tab 位）
   for (const b of document.querySelectorAll('#sideNav .nav-item')) {
     b.classList.toggle('active', b.dataset.view === view);
   }
   // 左栏标题跟着变
   const head = document.querySelector('.side-left .side-head h3');
-  if (head) head.textContent = view === 'sessions' ? '会话'
-                          : view === 'explore' ? '广场' : '我的分享';
+  if (head) head.textContent = SIDE_TITLES[view] || '';
   const box = document.getElementById('sessList');
   if (view === 'sessions') {
     await loadSessions();
     return;
   }
-  SHARE_MODE = view;           // 'explore' | 'mine'
   box.innerHTML = '<div class="empty-hint"><span class="spinner"></span> 加载中…</div>';
   try {
+    if (view === 'favorites') { await loadFavorites(box); return; }
+    SHARE_MODE = view;           // 'explore' | 'mine'
     const d = await api(view === 'mine' ? 'api/shares/mine' : 'api/shares/explore');
     const list = d.shares || [];
     if (!list.length) {
@@ -1730,6 +1795,69 @@ async function switchView(view) {
     box.innerHTML = list.map(s => shareRowHtml(s, view === 'mine')).join('');
   } catch (e) {
     box.innerHTML = '<div class="err">' + esc(e.message) + '</div>';
+  }
+}
+
+// 「我的收藏」列表 —— 跟分享列表同构（标题 + 摘要 + 仓库 + 时间）。
+async function loadFavorites(box) {
+  const d = await api('api/favorites');
+  const list = d.favorites || [];
+  if (!list.length) {
+    box.innerHTML = '<div class="empty-hint">还没收藏过<br>在回答右边点 ☆ 试试</div>';
+    return;
+  }
+  box.innerHTML = list.map(favoriteRowHtml).join('');
+}
+
+function favoriteRowHtml(f) {
+  const when = f.fav_at ? new Date(f.fav_at * 1000).toLocaleString('zh-CN', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+  }) : '';
+  const meta = [f.session_title || '未命名会话', f.label || '', when]
+    .filter(Boolean).map(x => `<span>${esc(x)}</span>`).join('');
+  const excerpt = (f.excerpt || '').replace(/\s+/g, ' ').trim();
+  return `<div class="sess-item sh-row" data-mid="${esc(f.message_id)}"
+              onclick="jumpToFavorite('${esc(f.session_id)}', ${esc(f.message_id)})"
+              title="跳到这条回答">
+    <div class="t">
+      <div>★ ${esc(excerpt.slice(0, 40) || '（空回答）')}</div>
+      <div class="m">${meta}</div>
+    </div>
+    <div class="ops">
+      <button onclick="event.stopPropagation();removeFavorite(${esc(f.message_id)}, this)"
+              title="取消收藏" aria-label="取消收藏">✕</button>
+    </div>
+  </div>`;
+}
+
+// 点收藏 → 跳到那条回答（在原会话里，滚到它）
+async function jumpToFavorite(sessionId, messageId) {
+  if (!sessionId) return;
+  await switchSession(sessionId);
+  const el = document.querySelector(`.msg[data-mid="${messageId}"]`);
+  if (el) {
+    el.scrollIntoView({block: 'center'});
+    // 闪一下，让用户知道跳到哪了
+    el.classList.add('fav-flash');
+    setTimeout(() => el.classList.remove('fav-flash'), 1400);
+  }
+}
+
+// 收藏列表里直接取消收藏
+async function removeFavorite(mid, btn) {
+  try {
+    // 用 POST + action='remove'，**不用 DELETE 带 body** ——
+    // 公网代理只对 POST/PUT/PATCH 转发 body，DELETE 的 body 会被丢掉。
+    await api('api/favorite', {method: 'POST', body: {message_id: mid, action: 'remove'}});
+    FAVORITES.delete(Number(mid));
+    btn.closest('.sess-item')?.remove();
+    // 列表空了的话给个提示，别留个白框
+    const box = document.getElementById('sessList');
+    if (!box.querySelector('.sess-item')) {
+      box.innerHTML = '<div class="empty-hint">还没收藏过<br>在回答右边点 ☆ 试试</div>';
+    }
+  } catch (e) {
+    alert(e.message || '取消收藏失败');
   }
 }
 
@@ -1945,6 +2073,7 @@ document.addEventListener('click', e => {
   if (!act) return;
   e.preventDefault();
   if (act.dataset.act === 'share') enterPickMode();
+  else if (act.dataset.act === 'fav') toggleFav(act);
   else doCopyBtn(act, msg.dataset.raw || '');
 });
 
