@@ -173,16 +173,24 @@ def clear(repo_id: str = "", repo_path: str = "", kind: str = "",
 
     缓存表存了 repo_id / ref 两列，就是为了能按仓库精确删 ——
     键是 sha256，认不出 repo_id。
+
+    **ref 支持前缀匹配**（2026-12-30）：时间窗的缓存 ref 存成
+    "<分支>|<时间窗>"（server.py 里拼的）。清某个分支时要能把它下面
+    所有时间窗的条目一起清掉 —— 所以 ref="main" 得连 "main|1 year ago"
+    一起删，否则换了时间窗还拿着旧数据。
     """
     try:
         db = _db()
         if repo_id:
+            # 前缀匹配：ref="main" 命中 "main" 和 "main|1 year ago"；
+            # ref="main|1 year ago" 只命中那一条。
+            pat = ref + "%" if ref else ""
             n = db.execute(
-                "SELECT COUNT(*) FROM cache WHERE repo_id=? AND (?='' OR ref=?)",
-                (repo_id, ref, ref)).fetchone()[0]
+                "SELECT COUNT(*) FROM cache WHERE repo_id=? AND ref LIKE ?",
+                (repo_id, pat)).fetchone()[0]
             db.execute(
-                "DELETE FROM cache WHERE repo_id=? AND (?='' OR ref=?)",
-                (repo_id, ref, ref))
+                "DELETE FROM cache WHERE repo_id=? AND ref LIKE ?",
+                (repo_id, pat))
         else:
             n = db.execute("SELECT COUNT(*) FROM cache").fetchone()[0]
             db.execute("DELETE FROM cache")

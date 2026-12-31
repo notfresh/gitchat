@@ -144,7 +144,8 @@ check("churn 用 span.c 弱化", 'class="c"' in page)
 
 section("缓存：改了排序逻辑，旧缓存不能当命中")
 srv = open(os.path.join(HERE, "server.py"), encoding="utf-8").read()
-check("kind 换成 changes-v2", '"changes-v2"' in srv)
+check("kind 带版本号（v2 排序改 changes，v3 加时间窗）",
+      '"changes-v3"' in srv, f"实际={[l for l in srv.split(chr(10)) if 'changes-v' in l]}")
 check("不再用旧的 changes kind", '"changes"' not in srv)
 
 section("工具描述口径一致")

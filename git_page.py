@@ -593,6 +593,21 @@ textarea#q::placeholder{color:var(--fg-faint)}
 .branch-bar{display:flex;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap}
 /* 提示这行字：分析分支 ≠ 硬盘上的当前分支（用户会以为切换会动工作区） */
 .branch-note{flex-basis:100%;font-size:10.5px;color:var(--fg-faint);line-height:1.5}
+/* 统计时间窗选择器（2026-12-30 加）—— 放在分支选择器下面，
+   两个都是"控制下面统计的开关"，长得像、挨着放才讲得通。 */
+.since-bar{display:flex;align-items:center;gap:6px;margin:2px 0 8px}
+.since-label{font-size:10.5px;color:var(--fg-faint);flex-shrink:0}
+.since-bar select{
+  flex:1;min-width:0;
+  background:var(--surface-2);color:var(--fg);border:1px solid var(--line);
+  border-radius:var(--radius-sm);padding:5px 8px;font-size:11.5px;
+  cursor:pointer;appearance:none;
+  background-image:linear-gradient(45deg,transparent 50%,var(--fg-dim) 50%),
+                   linear-gradient(135deg,var(--fg-dim) 50%,transparent 50%);
+  background-position:calc(100% - 14px) 52%,calc(100% - 9px) 52%;
+  background-size:5px 5px,5px 5px;background-repeat:no-repeat;
+  padding-right:26px;
+}
 .branch-bar select{
   flex:1;min-width:0;
   background:var(--surface-2);color:var(--fg);border:1px solid var(--line);
@@ -689,6 +704,17 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r
      塞不下。「广场」收进账号菜单（.explore-btn 隐藏，菜单里有「我的分享」，
      广场也放进去一份），手机上从账号菜单进。 */
   .explore-btn{display:none}
+  /* **账号按钮不能被压**（2026-12-30 修）。
+     之前 .user-menu 没设 flex-shrink，容器按内容收缩后，
+     用户按钮溢出容器 19px，正好压在右边的「仓库」按钮上（实测重叠 11px）。
+     修法：
+       1. .user-menu 固定不缩（flex-shrink:0）
+       2. .user-btn 也不缩，且 max-width 收窄 —— 让用户名自己省略号
+       3. 仓库选择器是可缩的那个（flex:1 1 auto + min-width:0）
+     宁可仓库名被截断，也不能让两个按钮叠在一起。 */
+  .user-menu{flex-shrink:0}
+  .user-btn{flex-shrink:0;max-width:76px}
+  .user-btn .caret{display:none}
   /* 消息气泡留出呼吸位 */
   .msg .bubble{padding:10px 12px}
   .ev{flex-wrap:wrap; gap:4px 8px}
@@ -1190,6 +1216,11 @@ function askExample(q) {
 // 当前选中的分支（会话级，后端存着 —— 换会话会带回来）
 let CUR_BRANCH = '';
 let BRANCHES = [];
+// 统计时间窗（2026-12-30 加）。空 = 不限时间（但仍受扫描上限约束）。
+// 存的是 git 的 --since 表达式（"1 year ago" 之类）。
+// **每个仓库各存一份** —— 切仓库时别把上一个仓库的窗口带过来。
+let SINCE = '';
+let SINCE_BY_REPO = {};
 
 // 拉分支列表。q 非空 → 搜索（子串匹配，含 upstream/*）。
 async function loadBranches(repo, q) {
@@ -1243,7 +1274,7 @@ async function refreshRepoInfo() {
     await fetch(BASE + 'api/cache', {
       method: 'POST',
       headers: {'Content-Type': 'application/json', 'X-GitChat-Token': TOKEN},
-      body: JSON.stringify({repo: REPO, ref: CUR_BRANCH})
+      body: JSON.stringify({repo: REPO, ref: CUR_BRANCH, since: SINCE})
     });
   } catch (e) { /* 清缓存失败也照样重算 */ }
   await loadRepoInfo(REPO);
@@ -1268,6 +1299,37 @@ function branchBarHtml(current) {
   </div>`;
 }
 
+// 统计时间窗选项（2026-12-30 加）。
+// 值是 git 的 --since 表达式；空 = 不限时间。
+// **「全量」不是真的全量** —— 后端还有扫描上限（20000 个提交），
+// 界面上会说明实际算了多少。
+const SINCE_OPTIONS = [
+  {v: '', label: '全量'},
+  {v: '1 year ago', label: '近 1 年'},
+  {v: '6 months ago', label: '近 6 月'},
+  {v: '3 months ago', label: '近 3 月'},
+  {v: '1 month ago', label: '近 1 月'},
+];
+
+function sinceBarHtml(current) {
+  const opts = SINCE_OPTIONS.map(o =>
+    `<option value="${esc(o.v)}"${o.v === current ? ' selected' : ''}>${esc(o.label)}</option>`
+  ).join('');
+  return `<div class="since-bar">
+    <span class="since-label">统计范围</span>
+    <select id="sinceSel" onchange="setSince(this.value)" title="热点文件和贡献者统计的时间范围">
+      ${opts}
+    </select>
+  </div>`;
+}
+
+// 换时间窗 → 重新拉统计（缓存键含时间窗，不会串）
+async function setSince(v) {
+  SINCE = v || '';
+  if (REPO) SINCE_BY_REPO[REPO] = SINCE;
+  if (REPO) await loadRepoInfo(REPO);
+}
+
 async function loadRepoInfo(id) {
   const box = document.getElementById('sideRightBody');
   box.innerHTML = '<div class="empty-hint"><span class="spinner"></span> 读取仓库…</div>';
@@ -1279,9 +1341,13 @@ async function loadRepoInfo(id) {
       if (pref) CUR_BRANCH = pref;
     }
     // 分支列表和统计并行拉 —— 两个都要等，不如一起
+    // 切仓库 → 换回那个仓库自己的时间窗
+    SINCE = SINCE_BY_REPO[id] || '';
+    const sinceQ = SINCE ? '&since=' + encodeURIComponent(SINCE) : '';
     const [infoR, brR] = await Promise.all([
       fetch(BASE + 'api/repo-info?repo=' + encodeURIComponent(id)
-            + (CUR_BRANCH ? '&ref=' + encodeURIComponent(CUR_BRANCH) : ''), {
+            + (CUR_BRANCH ? '&ref=' + encodeURIComponent(CUR_BRANCH) : '')
+            + sinceQ, {
         headers: {'X-GitChat-Token': TOKEN}
       }),
       loadBranches(id, '').catch(() => [])
@@ -1320,10 +1386,14 @@ async function loadRepoInfo(id) {
     // 分支选择器（放在最上面 —— 这是控制下面所有统计的开关）
     h += '<div class="card"><h4>分析分支</h4>';
     h += branchBarHtml(CUR_BRANCH);
+    // 时间窗选择器 —— 热点榜和贡献者榜都受它控制（2026-12-30 加）
+    h += sinceBarHtml(SINCE);
     h += `<div class="cache-note${d.cached ? '' : ' fresh'}" id="cacheNote">
             <span class="dot-c"></span>${d.cached ? '缓存数据（点 ⟳ 重算）' : '刚刚重新统计'}</div>`;
     h += '</div>';
-    h += '<div class="card"><h4>概况</h4>';
+    // 概况卡是**整个仓库**的事实（不受时间窗影响）—— 得说清楚，
+    // 否则跟下面按窗口统计的热点榜放一起会看串。
+    h += '<div class="card"><h4>仓库概况 <span class="n">全量 · 不受统计范围影响</span></h4>';
     h += kv('提交数', d.commit_count);
     h += kv('时间跨度', (d.first_commit_date || '?') + ' → ' + (d.last_commit_date || '?'));
     h += kv('贡献者', d.author_count);
@@ -1343,11 +1413,23 @@ async function loadRepoInfo(id) {
         // **必须说清扫了多少个提交** —— 只给日期区间会误导：
         // 提交不是均匀分布的，「2026-11-07 → 2026-12-07」看着像一个月，
         // 实际是 20000 个提交挤在那个区间里（这仓库 2026-12 才密集）。
-        h += `<div class="scope-note">统计范围：${esc(winBits.join(' · '))}` +
-             (d.truncated
-               ? `。该分支共 ${win.total_commits || '?'} 个提交，超出扫描上限，只算了最近 ${win.limit || '?'} 个。`
-               : '。') +
-             '</div>';
+        //
+        // **选了时间窗要说清楚是哪个窗**（2026-12-30）：
+        // 用户选了「近 1 年」，但这个窗里有 83152 个提交 > 上限 20000，
+        // 还是被截断了 —— 不说就等于骗人。
+        let scope = `统计范围：${esc(winBits.join(' · '))}`;
+        const sel = SINCE_OPTIONS.find(o => o.v === (win.since || ''));
+        if (win.since && sel) scope += `（${esc(sel.label)}）`;
+        if (d.truncated) {
+          scope += `。该分支共 ${win.total_commits || '?'} 个提交` +
+                   (win.since
+                     ? `，所选时间窗内有 ${win.total_in_window || '?'} 个提交，`
+                     : '，') +
+                   `超出扫描上限 ${win.limit || '?'}，只算了最近 ${win.limit || '?'} 个。`;
+        } else {
+          scope += '。';
+        }
+        h += `<div class="scope-note">${scope}</div>`;
       }
       const mx = d.hotspots[0].changes || 1;
       for (const f of d.hotspots) {
@@ -1359,7 +1441,7 @@ async function loadRepoInfo(id) {
       h += '</div>';
     }
     if ((d.authors || []).length) {
-      h += '<div class="card"><h4>贡献者</h4>';
+      h += '<div class="card"><h4>贡献者 <span class="n">按提交数</span></h4>';
       for (const a of d.authors.slice(0, 10)) {
         h += `<div class="hot"><span class="p" title="${esc(a.author)}">${esc(a.author)}</span><span class="n">${a.commits}</span></div>`;
       }

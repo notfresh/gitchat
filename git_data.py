@@ -303,8 +303,8 @@ def list_files(repo_path: str, prefix: str = "", limit: int = 300) -> list[str]:
 SCAN_LIMIT = 20000
 
 
-def scan_changes(repo_path: str, ref: str = "", scan_limit: int = SCAN_LIMIT
-                 ) -> tuple[list[dict], list[dict], bool, dict]:
+def scan_changes(repo_path: str, ref: str = "", scan_limit: int = SCAN_LIMIT,
+                 since: str = "") -> tuple[list[dict], list[dict], bool, dict]:
     """一次 git log --numstat，同时算出「热点文件」和「贡献者」。
 
     **为什么要合在一起**：两个统计原本各跑一次 `git log --numstat` ——
@@ -318,16 +318,33 @@ def scan_changes(repo_path: str, ref: str = "", scan_limit: int = SCAN_LIMIT
 
     window 是给界面用的：**不说清楚统计范围，那张榜就没人敢信**。
     「最近 2 万个提交」在不同大小的仓库里对应完全不同的月份数。
+
+    **since（时间窗）与 scan_limit（扫描上限）是两回事，两个都要**：
+    - since 定**时间**范围（"1 year ago"）—— 用户可预期，跟仓库大小无关
+    - scan_limit 定**成本**上限（扫多少个提交）—— 防止时间窗一放宽就跑 10 分钟
+
+    两个一起用：since 窗口内如果超过 scan_limit 个提交，还是会被截断
+    （window.truncated=True 会说清楚）。所以 since 是「不超过」的时间窗。
     """
     target = ref or "HEAD"
     # 先数一下这个 ref 有多少提交 —— 超过扫描上限就要标 truncated
     total = int(_run(repo_path, ["rev-list", "--count", target],
                      timeout=60).strip() or 0)
-    truncated = total > scan_limit
+    # since 窗口内有多少提交 —— 用来判断会不会撞上扫描上限
+    total_in_window = total
+    if since:
+        total_in_window = int(_run(repo_path, ["rev-list", "--count",
+                                               f"--since={since}", target],
+                                   timeout=60).strip() or 0)
+    truncated = total_in_window > scan_limit
     # **一次 log 同时拿作者和日期** —— 分成两次跑就白扫一遍历史。
     # 格式 @@@<作者>|<日期>，解析时按第一个 | 拆开。
-    raw = _run(repo_path, ["log", "--numstat", "--format=@@@%an|%as",
-                           f"--max-count={scan_limit}", target], timeout=180)
+    args = ["log", "--numstat", "--format=@@@%an|%as"]
+    if since:
+        args.append(f"--since={since}")
+    args.append(f"--max-count={scan_limit}")
+    args.append(target)
+    raw = _run(repo_path, args, timeout=180)
 
     # 这次实际扫了多少提交、覆盖哪段时间（从同一份 raw 里数，不额外跑 git）。
     dates: list[str] = []
@@ -381,9 +398,11 @@ def scan_changes(repo_path: str, ref: str = "", scan_limit: int = SCAN_LIMIT
     window = {
         "scanned_commits": len(dates),
         "total_commits": total,
+        "total_in_window": total_in_window,
         "from": dates[-1] if dates else "",   # 最旧的一条（log 是倒序）
         "to": dates[0] if dates else "",       # 最新的一条
         "limit": scan_limit,
+        "since": since,                        # 用户选的时间窗（空 = 没选）
     }
 
     for f in files.values():

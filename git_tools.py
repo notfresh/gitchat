@@ -282,7 +282,11 @@ def t_hotspots(limit: int = 20, since: str = "", repo: str = "") -> str:
 
     Args:
         limit: 返回文件数（默认 20）
-        since: 时间下界（如 "1 year ago"），大仓库建议加，否则慢
+        since: 时间下界（如 "1 year ago"、"6 months ago"）。
+            **建议总是给** —— 不给就只扫最近 20000 个提交，
+            在大仓库里可能只覆盖几个月；在小仓库里可能覆盖好几年。
+            注意：即使给了 since，仍受 20000 提交的扫描上限约束
+            （超了会截断，输出里 changes 之和会小于窗口内实际次数）。
         repo: 仓库 id（留空 = 当前仓库）
     """
     rid = repo or _require_repo()

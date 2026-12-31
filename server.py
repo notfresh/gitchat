@@ -206,6 +206,9 @@ def api_repo_info():
     repo_id = request.args.get("repo") or ""
     ref = (request.args.get("ref") or "").strip()
     refresh = request.args.get("refresh") in ("1", "true", "yes")
+    # 时间窗（用户选）。空 = 不限时间（但仍受扫描上限约束）。
+    # **必须进缓存键** —— 同一个分支不同时间窗是两份不同的数据。
+    since = (request.args.get("since") or "").strip()
     try:
         path = repos_mod.repo_path(repo_id)
     except repos_mod.RepoNotFound:
@@ -213,7 +216,7 @@ def api_repo_info():
 
     # 手动刷新 → 先把这份 ref 的缓存清掉，再重算
     if refresh:
-        git_cache.clear(repo_id, path, ref=ref)
+        git_cache.clear(repo_id, path, kind="changes-v3", ref=ref)
 
     ov = git_cache.cached_aggregate(repo_id, path, "overview",
                                      lambda: git_data.repo_overview(path, ref=ref),
@@ -221,12 +224,15 @@ def api_repo_info():
     # 热点 + 贡献者**合一次 git log --numstat**算出来 —— 原本各扫一遍，
     # 同一份数据扫两次（main 分支要 112 秒，合一次省一半）。
     def _compute_changes():
-        hot, aut, trunc, win = git_data.scan_changes(path, ref=ref)
+        hot, aut, trunc, win = git_data.scan_changes(path, ref=ref, since=since)
         return {"items": hot[:12], "authors": aut[:12],
                 "truncated": trunc, "window": win}
-    # kind 带版本号 v2 —— 排序键从 churn 改成 changes（2026-12-30），
-    # 缓存键不含代码版本，不改 kind 的话旧数据会被当成命中继续用。
-    chg = git_cache.cached_aggregate(repo_id, path, "changes-v2", _compute_changes, ref=ref)
+    # kind 带版本号 v3 —— v2 是「排序按 changes」，v3 加了时间窗（2026-12-30）。
+    # **时间窗进缓存键**：同一分支不同时间窗是两份不同的数据，不能共用。
+    # 没选时间窗时不加后缀 —— 这样「按 ref 清缓存」能同时清掉 overview 和 changes。
+    chg_ref = (ref + "|" + since) if since else ref
+    chg = git_cache.cached_aggregate(repo_id, path, "changes-v3", _compute_changes,
+                                     ref=chg_ref)
 
     head_parts = ov.get("head") or []
     return jsonify({
@@ -289,21 +295,29 @@ def api_branches():
 def api_cache_clear():
     """清缓存（手动刷新用）。
 
-    body: {"repo": "<id>", "ref": "<分支>"}  —— ref 留空 = 清这个仓库所有 ref
+    body: {"repo": "<id>", "ref": "<分支>", "since": "<时间窗>"}
+    - ref 留空 = 清这个仓库所有 ref
+    - since 留空 = 清这个 ref 的所有时间窗
+    - since 给了 = 只清那个时间窗的统计
     body 全空 → 清全部缓存。
     """
     data = request.get_json(silent=True) or {}
     repo_id = (data.get("repo") or "").strip()
     ref = (data.get("ref") or "").strip()
+    since = (data.get("since") or "").strip()
     if repo_id:
         try:
             path = repos_mod.repo_path(repo_id)
         except repos_mod.RepoNotFound:
             return jsonify({"error": f"仓库不在白名单里: {repo_id}"}), 400
-        n = git_cache.clear(repo_id, path, ref=ref)
+        if since:
+            # 时间窗的缓存 ref 存的是 "<ref>|<since>"（server.py 里拼的）
+            n = git_cache.clear(repo_id, path, ref=(ref + "|" + since) if ref else since)
+        else:
+            n = git_cache.clear(repo_id, path, ref=ref)
     else:
         n = git_cache.clear()
-    return jsonify({"cleared": n, "repo": repo_id, "ref": ref})
+    return jsonify({"cleared": n, "repo": repo_id, "ref": ref, "since": since})
 
 
 @app.route("/api/sessions")
