@@ -304,31 +304,42 @@ SCAN_LIMIT = 20000
 
 
 def scan_changes(repo_path: str, ref: str = "", scan_limit: int = SCAN_LIMIT
-                 ) -> tuple[list[dict], list[dict], bool]:
+                 ) -> tuple[list[dict], list[dict], bool, dict]:
     """一次 git log --numstat，同时算出「热点文件」和「贡献者」。
 
     **为什么要合在一起**：两个统计原本各跑一次 `git log --numstat` ——
     同一份数据扫两遍，冷缓存 30 秒。合一次省一半。
 
-    返回 (hotspots, authors, truncated)：
-    - hotspots：改动次数 + 增删行（churn）最多的文件
+    返回 (hotspots, authors, truncated, window)：
+    - hotspots：按**改动次数**排的文件（churn 作辅助）
     - authors：提交数 + 增删行最多的贡献者
     - truncated：True = 历史比 scan_limit 还长，只统计了最近一段
+    - window：这次实际统计的范围 —— 扫了多少提交、覆盖哪段时间
+
+    window 是给界面用的：**不说清楚统计范围，那张榜就没人敢信**。
+    「最近 2 万个提交」在不同大小的仓库里对应完全不同的月份数。
     """
     target = ref or "HEAD"
     # 先数一下这个 ref 有多少提交 —— 超过扫描上限就要标 truncated
     total = int(_run(repo_path, ["rev-list", "--count", target],
                      timeout=60).strip() or 0)
     truncated = total > scan_limit
-    raw = _run(repo_path, ["log", "--numstat", "--format=@@@%an",
+    # **一次 log 同时拿作者和日期** —— 分成两次跑就白扫一遍历史。
+    # 格式 @@@<作者>|<日期>，解析时按第一个 | 拆开。
+    raw = _run(repo_path, ["log", "--numstat", "--format=@@@%an|%as",
                            f"--max-count={scan_limit}", target], timeout=180)
 
+    # 这次实际扫了多少提交、覆盖哪段时间（从同一份 raw 里数，不额外跑 git）。
+    dates: list[str] = []
     files: dict[str, dict] = {}
     authors: dict[str, dict] = {}
     cur = None
     for ln in raw.split("\n"):
         if ln.startswith("@@@"):
-            cur = ln[3:].strip() or "(unknown)"
+            parts = ln[3:].split("|")
+            cur = parts[0].strip() or "(unknown)"
+            if len(parts) > 1 and parts[1].strip():
+                dates.append(parts[1].strip())
             a = authors.setdefault(cur, {"author": cur, "commits": 0,
                                           "add": 0, "del": 0})
             a["commits"] += 1
@@ -367,12 +378,27 @@ def scan_changes(repo_path: str, ref: str = "", scan_limit: int = SCAN_LIMIT
             except ValueError:
                 pass
 
+    window = {
+        "scanned_commits": len(dates),
+        "total_commits": total,
+        "from": dates[-1] if dates else "",   # 最旧的一条（log 是倒序）
+        "to": dates[0] if dates else "",       # 最新的一条
+        "limit": scan_limit,
+    }
+
     for f in files.values():
         f["churn"] = f["add"] + f["del"]
 
-    hot = sorted(files.values(), key=lambda x: x["churn"], reverse=True)
+    # **排序按 changes（改动次数），不是 churn**（2026-12-30 改）。
+    # churn = 累计增删行，它衡量"被翻来覆去改了多少行"，
+    # 一次性生成的大文件（新增 9500 行的 fixture）churn 巨大但只改 2 次，
+    # 按 churn 排会把这种文件顶到前面 —— 榜单叫"改动最频繁"却不是按频繁度排，
+    # 看的人完全误解不了。changes 才是"频繁"的本义。
+    # churn 仍然算、仍然返回 —— 作为辅助信息（改得频繁但 churn 小 = 小步重构；
+    # churn 大 = 反复重写）。只是不当排序键。
+    hot = sorted(files.values(), key=lambda x: (x["changes"], x["churn"]), reverse=True)
     aut = sorted(authors.values(), key=lambda x: x["commits"], reverse=True)
-    return hot, aut, truncated
+    return hot, aut, truncated, window
 
 
 def git_authors(repo_path: str, limit: int = 20, ref: str = "") -> list[dict]:
@@ -439,7 +465,10 @@ def hotspots(repo_path: str, limit: int = 20, since: str = "", ref: str = "") ->
                 e["del"] += int(dele)
             except ValueError:
                 pass
-    out = sorted(agg.values(), key=lambda e: e["add"] + e["del"], reverse=True)
+    # 排序按 changes（改动次数），不是 churn —— 跟 scan_changes 一致。
+    # 理由见 scan_changes 的注释。
+    out = sorted(agg.values(), key=lambda e: (e["changes"], e["add"] + e["del"]),
+                 reverse=True)
     return out[:limit]
 
 

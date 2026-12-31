@@ -221,9 +221,12 @@ def api_repo_info():
     # 热点 + 贡献者**合一次 git log --numstat**算出来 —— 原本各扫一遍，
     # 同一份数据扫两次（main 分支要 112 秒，合一次省一半）。
     def _compute_changes():
-        hot, aut, trunc = git_data.scan_changes(path, ref=ref)
-        return {"items": hot[:12], "authors": aut[:12], "truncated": trunc}
-    chg = git_cache.cached_aggregate(repo_id, path, "changes", _compute_changes, ref=ref)
+        hot, aut, trunc, win = git_data.scan_changes(path, ref=ref)
+        return {"items": hot[:12], "authors": aut[:12],
+                "truncated": trunc, "window": win}
+    # kind 带版本号 v2 —— 排序键从 churn 改成 changes（2026-12-30），
+    # 缓存键不含代码版本，不改 kind 的话旧数据会被当成命中继续用。
+    chg = git_cache.cached_aggregate(repo_id, path, "changes-v2", _compute_changes, ref=ref)
 
     head_parts = ov.get("head") or []
     return jsonify({
@@ -241,6 +244,9 @@ def api_repo_info():
         "authors": chg.get("authors", []),
         # 历史太长，热点/贡献者只统计了最近一段
         "truncated": bool(chg.get("truncated")),
+        # 这次统计的实际范围（扫了多少提交、覆盖哪段时间）——
+        # 界面要显示它，否则那张榜没人知道覆盖了哪几个月
+        "scan_window": chg.get("window") or {},
         "cached": bool(ov.get("cached")),
     })
 

@@ -274,7 +274,11 @@ def t_git_authors(limit: int = 20, repo: str = "") -> str:
 
 
 def t_hotspots(limit: int = 20, since: str = "", repo: str = "") -> str:
-    """热点文件：改动最频繁的文件（churn 排行）。改动多 = 可能是核心或设计不稳。
+    """热点文件：改动最频繁的文件（按**改动次数**排行）。
+
+    排序键是 changes（被改了几次），不是 churn（累计增删行）。
+    churn 只作为辅助信息返回 —— 它衡量"被翻来覆去改了多少行"，
+    一次性生成的大文件 churn 巨大但只改 2 次，按 churn 排会误导。
 
     Args:
         limit: 返回文件数（默认 20）
@@ -402,7 +406,7 @@ _TOOL_SPECS = [
          "limit": {"type": "integer", "description": "返回人数"},
          "repo": {"type": "string", "description": "仓库 id（留空=当前）"}},
       "required": []}, t_git_authors),
-    ("hotspots", "热点文件：改动最频繁的文件（churn 排行）。",
+    ("hotspots", "热点文件：改动最频繁的文件（按改动次数排行，附 churn 辅助）。",
      {"type": "object", "properties": {
          "limit": {"type": "integer", "description": "返回文件数"},
          "since": {"type": "string", "description": "时间下界（如 '1 year ago'）"},

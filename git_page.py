@@ -578,6 +578,9 @@ textarea#q::placeholder{color:var(--fg-faint)}
 .hot{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:3px 0;font-family:var(--mono)}
 .hot .p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
 .hot .n{color:var(--fg-faint);flex-shrink:0}
+/* 热点文件行：主指标（改动次数）亮一点，churn 辅助值淡一点。
+   两个数挤在一起会看成一坨 —— 得分清哪个是排序键。 */
+.hot .n .c{color:var(--fg-faint);opacity:.7;margin-left:6px}
 .warn{background:var(--accent-soft);border:1px solid var(--accent-line);color:var(--accent);
   font-size:11.5px;padding:7px 9px;border-radius:var(--radius-sm);margin-bottom:12px;line-height:1.5}
 .spinner{display:inline-block;width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);
@@ -619,6 +622,13 @@ textarea#q::placeholder{color:var(--fg-faint)}
 .cache-note{font-size:11px;color:var(--fg-faint);display:flex;align-items:center;gap:5px}
 .cache-note .dot-c{width:6px;height:6px;border-radius:50%;background:var(--accent);flex-shrink:0}
 .cache-note.fresh .dot-c{background:var(--fg-faint)}
+/* 统计范围说明 —— 告诉用户这张榜覆盖了哪段时间/多少提交。
+   没有它，「最近 2 万个提交」在不同仓库对应不同月份数，没人敢信这张榜。 */
+.scope-note{
+  font-size:10.5px;color:var(--fg-faint);line-height:1.5;margin:-2px 0 8px;
+  padding:5px 7px;border-radius:var(--radius-sm);
+  background:var(--surface-2);border:1px solid var(--line-soft);
+}
 /* 分支搜索框 —— 隐藏的输入框，输入时浮在下拉框上方 */
 .branch-search{
   width:100%;margin-bottom:6px;
@@ -1320,11 +1330,31 @@ async function loadRepoInfo(id) {
     h += kv('HEAD', d.head_short || '');
     h += '</div>';
     if ((d.hotspots || []).length) {
-      h += '<div class="card"><h4>热点文件 <span class="n">改动最频繁</span></h4>';
-      const mx = d.hotspots[0].churn || 1;
+      // **口径必须写在脸上**（2026-12-30 改）。
+      // 原来标题写「改动最频繁」、排序按 churn、小字显示 changes 次 ——
+      // 三套口径混在一张榜上，看的人根本不知道在排什么。
+      // 现在：标题说明按什么排，小字两个数各标清楚，横条长度跟排序键一致。
+      const win = d.scan_window || {};
+      const winBits = [];
+      if (win.scanned_commits) winBits.push(`${win.scanned_commits} 个提交`);
+      if (win.from && win.to) winBits.push(`${win.from} → ${win.to}`);
+      h += '<div class="card"><h4>热点文件 <span class="n">按改动次数排</span></h4>';
+      if (winBits.length) {
+        // **必须说清扫了多少个提交** —— 只给日期区间会误导：
+        // 提交不是均匀分布的，「2026-11-07 → 2026-12-07」看着像一个月，
+        // 实际是 20000 个提交挤在那个区间里（这仓库 2026-12 才密集）。
+        h += `<div class="scope-note">统计范围：${esc(winBits.join(' · '))}` +
+             (d.truncated
+               ? `。该分支共 ${win.total_commits || '?'} 个提交，超出扫描上限，只算了最近 ${win.limit || '?'} 个。`
+               : '。') +
+             '</div>';
+      }
+      const mx = d.hotspots[0].changes || 1;
       for (const f of d.hotspots) {
-        h += `<div class="hot"><span class="p" title="${esc(f.path)}">${esc(f.path)}</span><span class="n">${f.changes}次</span></div>`;
-        h += `<div class="bar"><i style="width:${Math.round((f.churn || 0) / mx * 100)}%"></i></div>`;
+        h += `<div class="hot"><span class="p" title="${esc(f.path)}">${esc(f.path)}</span>` +
+             `<span class="n" title="改动 ${f.changes} 次，累计增删 ${f.churn} 行">${f.changes}次` +
+             `<span class="c">· ${f.churn}行</span></span></div>`;
+        h += `<div class="bar"><i style="width:${Math.round((f.changes || 0) / mx * 100)}%"></i></div>`;
       }
       h += '</div>';
     }
